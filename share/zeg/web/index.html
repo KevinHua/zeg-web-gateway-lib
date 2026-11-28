@@ -1,0 +1,2030 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Zeg terminal</title>
+  <!-- xterm.js is vendored (`assets/vendor/`, MIT) and served by this gateway,
+       so the terminal page loads no third-party code: the page shares an origin
+       with the account portal, and a CDN compromise would expose the portal's
+       browser session. All URLs below are relative to the page directory, so
+       the same file works at `/` and under `/user/<uid>/`. -->
+  <!-- Inline SVG favicon: the page is served at `/` or under an arbitrary
+       prefix (`/user/<uid>/`), so a data URI (no request, no base path) is the
+       only form that always resolves. Same mark as the portal's favicon.svg. -->
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%2304060a'/%3E%3Crect x='3' y='3' width='26' height='26' fill='none' stroke='%233dff9a' stroke-width='1.5'/%3E%3Crect x='8' y='9' width='3' height='14' fill='%233dff9a'/%3E%3Crect x='14' y='17' width='10' height='3' fill='%234de1ff'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="assets/xterm.css" />
+
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f1115;
+      --panel: #171a21;
+      --border: #2a2f3a;
+      --text: #d8dee9;
+      --muted: #8a93a6;
+      --accent: #4da3ff;
+      --danger: #ff6b6b;
+      --ok: #48d68b;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    /* `--app-height` is the *visual* viewport height, published by the script
+       below. Mobile browsers do not shrink the layout viewport for the soft
+       keyboard, so a plain `height: 100%` lays the terminal out behind the
+       keyboard; in fullscreen/installed mode the layout viewport can also
+       reach under the status bar and the navigation bar. Either way the last
+       rows (bottom frame line and the terminal's status bar) end up where the
+       user cannot see them. `overflow: hidden` additionally keeps iOS from
+       scrolling the page when xterm's hidden textarea is focused, which used
+       to push those rows out of view. */
+    body {
+      /* Anchored to the visual viewport (see the script): `--app-top`
+         compensates the pan the browser applies when it scrolls xterm's hidden
+         textarea into view for the keyboard, `--app-height` is the visible
+         height. Both fall back to the layout viewport before the first tick. */
+      position: absolute;
+      top: var(--app-top, 0px);
+      left: 0;
+      right: 0;
+      height: var(--app-height, 100%);
+      /* Safe-area padding is only reserved while the page really owns the
+         whole screen (fullscreen, see below). In a normal browser tab the
+         browser chrome already keeps the page between the status bar and the
+         navigation bar, so padding by the insets there would only show as
+         blank bands above and below the terminal — including right after
+         leaving fullscreen, when a browser keeps reporting the insets. */
+      padding: var(--safe-top, 0px) var(--safe-right, 0px)
+               var(--safe-bottom, 0px) var(--safe-left, 0px);
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.4 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      display: flex;
+      flex-direction: column;
+    }
+    /* `viewport-fit=cover` (see the viewport meta tag) lets the page reach
+       under the status bar, the display cutout and the navigation bar in
+       fullscreen, where the system bars are no longer laid out around the
+       page. Reserve the safe-area insets there so the terminal's top frame
+       line and its status bar are never occluded. The variables fall back to
+       0px everywhere else, so leaving fullscreen removes the reservation
+       again. */
+    body.fullscreen,
+    html:fullscreen body,
+    html:-webkit-full-screen body {
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-right: env(safe-area-inset-right, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+      --safe-left: env(safe-area-inset-left, 0px);
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      padding: 8px 10px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    header .title {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      margin-right: 4px;
+      padding: 2px 4px;
+      margin-left: -4px;
+      border-radius: 6px;
+      white-space: nowrap;
+      color: inherit;
+      text-decoration: none;
+    }
+    header .title .mark { width: 18px; height: 18px; border-radius: 4px; flex: none; }
+    header .title .accent { color: var(--accent); }
+    label { color: var(--muted); font-size: 12px; }
+    input {
+      background: #0b0d12;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 8px;
+      font: inherit;
+      min-width: 0;
+    }
+    input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+    #session { width: 150px; }
+    /* Safari's password AutoFill treats a text field followed by a password
+       field in the same form as username+password and draws its key icon on
+       both. Keeping the token in its own form isolates it, while
+       `display: contents` leaves the toolbar flex layout untouched. */
+    #token-form { display: contents; }
+    #token { width: 260px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .combo { display: inline-flex; }
+    #session-menu {
+      /* left/top/width are set from the input's getBoundingClientRect() so the
+         menu's left edge lines up exactly with the input on every browser. */
+      position: absolute;
+      left: 0;
+      top: 0;
+      z-index: 20;
+      background: #0b0d12;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      max-height: 260px;
+      overflow-y: auto;
+    }
+    #session-menu[hidden] { display: none; }
+    #session-menu .item {
+      padding: 6px 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #session-menu .item:hover, #session-menu .item.active { background: #232936; color: var(--accent); }
+    #session-menu .empty { padding: 6px 8px; color: var(--muted); font-size: 12px; }
+    button {
+      background: #232936;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font: inherit;
+      cursor: pointer;
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: #1d4f86; border-color: #2b6fb8; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    #enable-mouse { border-color: var(--accent); color: var(--accent); }
+    #enable-mouse[hidden] { display: none; }
+    /* The token field is hidden once the connection is established. */
+    #token[hidden] { display: none; }
+    #status {
+      margin-left: auto;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    #dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    #dot.ok { background: var(--ok); }
+    #dot.err { background: var(--danger); }
+    #dot.busy { background: var(--accent); }
+    /* Sits at the far right of the toolbar, after the connection status. */
+    #fullscreen {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 32px;
+      height: 30px;
+      padding: 0;
+      margin-left: 8px;
+      flex: none;
+    }
+    #fullscreen[hidden] { display: none; }
+    #fullscreen svg { width: 16px; height: 16px; display: block; }
+    #fullscreen .icon-exit { display: none; }
+    #fullscreen[aria-pressed="true"] .icon-enter { display: none; }
+    #fullscreen[aria-pressed="true"] .icon-exit { display: block; }
+    /* CSS-only fullscreen fallback (phones whose browser refuses element
+       fullscreen): the toolbar is hidden, so keep a small floating control to
+       get back. It is only rendered for that fallback; native fullscreen uses
+       Escape / the system back gesture. */
+    #exit-fullscreen {
+      display: none;
+      position: fixed;
+      top: calc(8px + env(safe-area-inset-top, 0px));
+      right: calc(8px + env(safe-area-inset-right, 0px));
+      z-index: 40;
+      align-items: center;
+      justify-content: center;
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      border-radius: 8px;
+      background: rgba(35, 41, 54, 0.72);
+      opacity: 0.55;
+    }
+    #exit-fullscreen:hover, #exit-fullscreen:focus-visible { opacity: 1; }
+    #exit-fullscreen svg { width: 16px; height: 16px; display: block; }
+    body.fallback-fullscreen #exit-fullscreen { display: inline-flex; }
+    /* In fullscreen the terminal is the whole experience: the toolbar would
+       only steal rows from it, so hide it along with the hint. `!important` is
+       needed because the hint's display is also set inline by showHint(). The
+       `:fullscreen` variants are a safety net for browsers that enter native
+       fullscreen without dispatching `fullscreenchange` reliably; the
+       `body.fullscreen` class also drives a CSS-only fallback on phones whose
+       browser refuses element fullscreen. */
+    body.fullscreen header,
+    body.fullscreen #hint,
+    body.fullscreen #session-menu,
+    html:fullscreen header,
+    html:fullscreen #hint,
+    html:fullscreen #session-menu,
+    html:-webkit-full-screen header,
+    html:-webkit-full-screen #hint,
+    html:-webkit-full-screen #session-menu { display: none !important; }
+    body.fullscreen #terminal-wrap,
+    html:fullscreen #terminal-wrap,
+    html:-webkit-full-screen #terminal-wrap { padding: 0; }
+    #hint {
+      padding: 6px 10px;
+      color: var(--muted);
+      font-size: 12px;
+      border-bottom: 1px solid var(--border);
+      background: #12151b;
+      display: none;
+    }
+    #hint code { color: var(--text); }
+    #terminal-wrap {
+      flex: 1;
+      min-height: 0;
+      padding: 6px 8px 8px;
+      background: #0b0d12;
+      /* Anchor for the sticky-modifier keycaps. */
+      position: relative;
+    }
+    #terminal { width: 100%; height: 100%; }
+    /* Soft-keyboard sticky modifiers (CTRL/ALT/SHIFT) armed from the status
+       bar: shown as keycaps in the terminal's top-right corner, in that order,
+       and hidden again as soon as none is armed. `pointer-events: none` keeps
+       the overlay from swallowing terminal mouse reporting. */
+    #sticky-badges {
+      position: absolute;
+      top: 9px;
+      right: 11px;
+      z-index: 5;
+      display: flex;
+      gap: 6px;
+      pointer-events: none;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    #sticky-badges[hidden], #sticky-badges kbd[hidden] { display: none; }
+    #sticky-badges kbd {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 36px;
+      padding: 3px 7px 4px;
+      font: 600 11px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.08em;
+      color: #eaf2ff;
+      background: linear-gradient(#2b6fb8, #1d4f86);
+      border: 1px solid var(--accent);
+      border-radius: 5px;
+      box-shadow:
+        0 2px 0 #0b1b2d,
+        0 3px 6px rgba(0, 0, 0, 0.45),
+        inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      text-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
+    }
+    /* Blink trims half of the advance of full-width punctuation (`，。：；`)
+       with `text-spacing-trim`, which is nice for prose but wrong for a cell
+       grid: xterm measures the trimmed advance while the server reserved two
+       cells, so every CJK punctuation mark shifted the rest of the line and the
+       frame borders came out ragged. Keep the full advance (browsers without
+       the property simply ignore it).
+       `text-autospace` would insert extra space between CJK and latin text, so
+       it is disabled for the same reason. */
+    .xterm,
+    .xterm .xterm-rows,
+    .xterm .xterm-width-cache-measure-container {
+      text-spacing-trim: space-all;
+      text-autospace: no-autospace;
+    }
+    /* Zeg repaints the whole viewport on every frame, so the web terminal owns
+       the entire display: no history to scroll, hence no scrollbar. */
+    .xterm .xterm-viewport {
+      background: #0b0d12 !important;
+      overflow-y: hidden;
+      scrollbar-width: none;
+    }
+    .xterm .xterm-viewport::-webkit-scrollbar { display: none; }
+    /* A disabled action cannot be clicked anyway, so it is removed instead of
+       only dimmed. This keeps the header to the useful controls and saves a
+       row on phones (Connect is disabled while connected, Disconnect while
+       disconnected). */
+    #connect:disabled, #disconnect:disabled { display: none; }
+    @media (max-width: 720px) {
+      #token { width: 100%; flex: 1 1 160px; }
+      #session { width: 110px; }
+      header { gap: 6px; }
+      /* No `#status` override here: it stays inline (`margin-left: auto`) and
+         only wraps when the flex line genuinely runs out of room. Forcing
+         `width: 100%` used to push it onto its own row even when the hidden
+         session/token fields had left plenty of space. */
+    }
+    /* Narrow portrait screens (phones): the header is short on room. Once the
+       socket is open the target session cannot change without reconnecting
+       (the token field is hidden too), so the title and the session picker go
+       away and give their row to the terminal. They come back as soon as the
+       connection drops. */
+    @media (max-width: 720px) and (orientation: portrait) {
+      body.connected .title,
+      body.connected #session-label,
+      body.connected #session-combo { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <a class="title" id="brand" href="/my-terminal" target="_top" rel="noopener" title="My terminal">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false">
+        <rect width="32" height="32" rx="4" fill="#04060a" />
+        <rect x="3" y="3" width="26" height="26" fill="none" stroke="#3dff9a" stroke-width="1.5" />
+        <rect x="8" y="9" width="3" height="14" fill="#3dff9a" />
+        <rect x="14" y="17" width="10" height="3" fill="#4de1ff" />
+      </svg>
+      <span>Zeg <span class="accent">terminal</span></span>
+    </a>
+    <label for="session" id="session-label">session</label>
+    <div id="session-combo" class="combo">
+      <input id="session" name="zeg-session" placeholder="session name"
+             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+             role="combobox" aria-autocomplete="list" aria-controls="session-menu" aria-expanded="false" />
+      <div id="session-menu" role="listbox" hidden></div>
+    </div>
+    <form id="token-form" autocomplete="off" onsubmit="return false">
+      <input id="token" name="zeg-token" type="password" placeholder="token"
+             aria-label="token"
+             autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+             data-1p-ignore data-lpignore="true" />
+    </form>
+    <button id="connect" class="primary">Connect</button>
+    <button id="disconnect" disabled>Disconnect</button>
+    <button id="enable-mouse" hidden title="Re-enable pane mouse handling">Enable mouse</button>
+    <div id="status"><span id="dot"></span><span id="status-text">disconnected</span></div>
+    <button id="fullscreen" title="Enter fullscreen" aria-label="Enter fullscreen" aria-pressed="false">
+      <svg class="icon-enter" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M6 2H2v4M10 2h4v4M6 14H2v-4M10 14h4v-4" />
+      </svg>
+      <svg class="icon-exit" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2 6h4V2M14 6h-4V2M2 10h4v4M14 10h-4v4" />
+      </svg>
+    </button>
+  </header>
+  <button id="exit-fullscreen" title="Exit fullscreen" aria-label="Exit fullscreen">
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"
+         stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4 4l8 8M12 4l-8 8" />
+    </svg>
+  </button>
+  <div id="hint"></div>
+  <div id="terminal-wrap">
+    <div id="terminal"></div>
+    <div id="sticky-badges" hidden aria-hidden="true">
+      <kbd data-mod="ctrl">CTRL</kbd>
+      <kbd data-mod="alt">ALT</kbd>
+      <kbd data-mod="shift">SHIFT</kbd>
+    </div>
+  </div>
+
+  <script type="module">
+    import { Terminal } from "./assets/xterm.mjs";
+    import { FitAddon } from "./assets/addon-fit.mjs";
+
+    const $ = (id) => document.getElementById(id);
+    const sessionInput = $("session");
+    const sessionMenu = $("session-menu");
+    const tokenInput = $("token");
+    const sessionLabel = $("session-label");
+    // The menu is absolutely positioned from the input's viewport rect; keep
+    // it at body level so no wrapping/flex container can offset it.
+    document.body.appendChild(sessionMenu);
+    const connectBtn = $("connect");
+    const disconnectBtn = $("disconnect");
+    const enableMouseBtn = $("enable-mouse");
+    const statusText = $("status-text");
+    const statusDot = $("dot");
+    const fullscreenBtn = $("fullscreen");
+    const exitFullscreenBtn = $("exit-fullscreen");
+    const hint = $("hint");
+    const stickyBadges = $("sticky-badges");
+
+    const PAGE_TITLE = "Zeg terminal";
+    function setPageTitle(session) {
+      document.title = session ? `${PAGE_TITLE} - ${session}` : PAGE_TITLE;
+    }
+
+    // -----------------------------------------------------------------------
+    // Terminal font: full-width characters must be exactly two cells wide
+    // -----------------------------------------------------------------------
+    // zeg lays out the screen with East Asian Width, so ideographs and
+    // full-width punctuation (`，。、：；（）` …) occupy two cells and every frame
+    // border sits on an exact column. The browser, however, draws a glyph with
+    // the font's own advance: a typical monospace cell is ~0.6em while a CJK
+    // fallback glyph advances a full em, so such a character is ~1.66 cells of
+    // ink inside its two-cell slot. Chinese text then reads wider than the
+    // columns it occupies and the borders look ragged. (Blink additionally
+    // trims full-width punctuation advances by default; the `.xterm` rule in
+    // the stylesheet turns that off so it cannot desync xterm's measurements.)
+    //
+    // Two measures keep the ratio at 2:1 (one full-width character = exactly
+    // two cells):
+    //  1. monospace fonts with 2:1 metrics are preferred (Sarasa Mono and
+    //     friends provide this by design when installed);
+    //  2. whatever CJK fallback ends up being used is scaled with CSS
+    //     `size-adjust`, so a full-width glyph covers exactly two cells.
+    // `?cjkWidth=natural` keeps the CJK font unscaled (classic terminal
+    // rendering: one em of ink inside the two cells the server reserved).
+    const fontParams = new URLSearchParams(location.search);
+    // `?fontSize=16` (6..48) and `?font=`, where the latter is a complete CSS
+    // font list (e.g. `?font=Sarasa%20Mono%20SC`) that takes precedence.
+    const TERM_FONT_SIZE = (() => {
+      const size = Number.parseInt(fontParams.get("fontSize") || "", 10);
+      return size >= 6 && size <= 48 ? size : 14;
+    })();
+    const FONT_OVERRIDE = (fontParams.get("font") || "").trim();
+    const CJK_FILL = fontParams.get("cjkWidth") !== "natural";
+    // Monospace families whose latin advance is half their full-width advance.
+    const TWO_TO_ONE_FAMILIES = [
+      '"Sarasa Mono SC"', '"Sarasa Term SC"', '"Sarasa Mono HC"',
+      '"M PLUS 1 Code"', '"Iosevka Term"', '"Iosevka"',
+    ];
+    const FALLBACK_FAMILIES = [
+      'ui-monospace', 'SFMono-Regular', 'Menlo', 'Monaco', 'Consolas',
+      '"Liberation Mono"',
+    ];
+    // Family name of the scaled CJK fallback installed by installCjkAlias().
+    const CJK_ALIAS = "zeg-cjk-wide";
+    // System CJK fonts tried for the scaled alias. macOS hides the family
+    // names of its CJK fonts from web content, so the PostScript names are
+    // listed as well; entries that do not resolve are skipped by the browser.
+    const CJK_LOCAL_FAMILIES = [
+      'PingFangSC-Regular', 'PingFang SC',
+      'HiraginoSansGB-W3', 'Hiragino Sans GB',
+      'STHeitiSC-Light', 'Heiti SC',
+      'Microsoft YaHei', 'MicrosoftYaHei', 'SimHei',
+      'Noto Sans CJK SC', 'NotoSansCJKsc-Regular',
+      'Source Han Sans SC', 'SourceHanSansSC-Regular',
+      'WenQuanYi Micro Hei', 'WenQuanYi Zen Hei',
+    ];
+    // Codepoints the server renders two cells wide (the wide ranges of
+    // zeg/src/server/panes/grid.zig charWidth). Limiting the scaled alias to
+    // them keeps one-cell glyphs — box drawing, latin, emoji fallbacks — at
+    // their normal advance.
+    const CJK_WIDE_RANGES = [
+      "U+1100-115F", "U+2E80-303F", "U+3040-30FF", "U+3105-318E",
+      "U+3190-33FF", "U+3400-4DBF", "U+4E00-9FFF", "U+A000-A4CF",
+      "U+A960-A97C", "U+AC00-D7FF", "U+F900-FAFF", "U+FE10-FE19",
+      "U+FE30-FE6F", "U+FF01-FF60", "U+FFE0-FFE6",
+    ].join(", ");
+
+    function latinFamilies() {
+      const families = TWO_TO_ONE_FAMILIES.concat(FALLBACK_FAMILIES).join(", ");
+      return FONT_OVERRIDE ? `${FONT_OVERRIDE}, ${families}` : families;
+    }
+
+    const measureCanvas = document.createElement("canvas").getContext("2d");
+    function glyphAdvance(families, text) {
+      if (!measureCanvas) return 0;
+      measureCanvas.font = `${TERM_FONT_SIZE}px ${families}`;
+      return measureCanvas.measureText(text).width;
+    }
+
+    let cjkAliasStyle = null;
+    let cjkAliasScale = 0;
+    // Install/update the @font-face alias that scale-adjusts the system CJK
+    // font so one full-width glyph is exactly two terminal cells wide.
+    function installCjkAlias(scale) {
+      if (!cjkAliasStyle) {
+        cjkAliasStyle = document.createElement("style");
+        document.head.appendChild(cjkAliasStyle);
+      }
+      const sources = CJK_LOCAL_FAMILIES.map((f) => `local("${f}")`).join(", ");
+      cjkAliasStyle.textContent =
+        `@font-face { font-family: "${CJK_ALIAS}"; font-style: normal; ` +
+        `font-weight: 100 900; src: ${sources}; ` +
+        `size-adjust: ${(scale * 100).toFixed(3)}%; unicode-range: ${CJK_WIDE_RANGES}; }`;
+    }
+
+    // Font stack in use, and the metrics it was chosen from (in CSS pixels).
+    let appliedFontFamily = "";
+    let measuredCell = 0;
+    let measuredWide = 0;
+
+    /**
+     * Pick the terminal font stack from measured glyph advances.
+     *
+     * Measures one latin cell against one full-width glyph and installs the
+     * scaled CJK alias when they are not in a 2:1 ratio. xterm only re-measures
+     * its cell size when a font option changes, so the resolved stack is
+     * assigned explicitly (and, when the list itself did not change, re-assigned
+     * through a throwaway value).
+     */
+    async function applyTerminalFont() {
+      try {
+        // Local fonts are available immediately; this mostly covers `?font=`
+        // naming a webfont the embedding page loaded.
+        await Promise.race([
+          document.fonts.ready,
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      } catch (_) { /* keep the fallback metrics */ }
+      const latin = latinFamilies();
+      const cell = glyphAdvance(latin, "W");
+      const wide = glyphAdvance(`${latin}, monospace`, "中");
+      if (!(cell > 0) || !(wide > 0)) return;
+
+      const scale = CJK_FILL ? (2 * cell) / wide : 1;
+      const wantedScale = Math.abs(scale - 1) > 0.02 ? scale : 1;
+      if (Math.abs(wantedScale - cjkAliasScale) > 0.005) {
+        if (wantedScale === 1 && cjkAliasStyle) {
+          // The fallback is already 2:1 (or filling is disabled): drop the
+          // scaling and use the CJK font at its natural size.
+          cjkAliasStyle.textContent = "";
+        } else if (wantedScale !== 1) {
+          installCjkAlias(wantedScale);
+        }
+        cjkAliasScale = wantedScale;
+      }
+
+      const changed = Math.abs(cell - measuredCell) > 0.01 ||
+        Math.abs(wide - measuredWide) > 0.01;
+      measuredCell = cell;
+      measuredWide = wide;
+      const stack = `"${CJK_ALIAS}", ${latin}, monospace`;
+      if (stack === appliedFontFamily && !changed) return;
+      if (stack === appliedFontFamily) term.options.fontFamily = `${stack} `;
+      term.options.fontFamily = stack;
+      appliedFontFamily = stack;
+      fitTerminal(true);
+    }
+
+    // A late font load must not leave stale cell metrics behind.
+    document.fonts.addEventListener("loadingdone", () => { applyTerminalFont(); });
+
+    const term = new Terminal({
+      cursorBlink: true,
+      convertEol: false,
+      // Zero scrollback: zeg repaints the full viewport on every frame, so there
+      // is no useful history. Keeping history only made the scrollbar appear and
+      // let users scroll into stale (and therefore garbled) frames of a session
+      // that had already been disconnected.
+      scrollback: 0,
+      // Treat Option as Meta (like the native client's documented terminal
+      // setting). Without it macOS composes `Option+Shift+=` into `±` and
+      // Alt-based status-bar shortcuts never reach the server.
+      macOptionIsMeta: true,
+      fontFamily: `${latinFamilies()}, monospace`,
+      fontSize: TERM_FONT_SIZE,
+      theme: {
+        background: "#0b0d12",
+        foreground: "#d8dee9",
+        cursor: "#4da3ff",
+        black: "#000000",
+        red: "#ff6b6b",
+        green: "#48d68b",
+        yellow: "#f0c674",
+        blue: "#4da3ff",
+        magenta: "#c397d8",
+        cyan: "#56b6c2",
+        white: "#d8dee9",
+        brightBlack: "#5c6370",
+        brightRed: "#ff8a8a",
+        brightGreen: "#7bf0b0",
+        brightYellow: "#ffd98a",
+        brightBlue: "#84c1ff",
+        brightMagenta: "#d7aef3",
+        brightCyan: "#7fd6e0",
+        brightWhite: "#ffffff",
+      },
+    });
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.open($("terminal"));
+
+    // On phones the soft keyboard must follow the tap's *intent*:
+    //   - pane content, and the status bar's CTRL/ALT/SHIFT toggles, open it
+    //     (the toggles arm a modifier, so the next key has to be typed);
+    //   - the tab bar, the rest of the status bar and the frame margins leave
+    //     it exactly as it is: an open keyboard stays open, a dismissed one
+    //     stays dismissed.
+    // xterm focuses its hidden textarea on every mousedown, which would open
+    // the keyboard even on the chrome rows. For those we therefore suppress
+    // the focus (`inputmode="none"` + the focus guard below) *only while the
+    // textarea does not have focus yet*: if it already has focus, a
+    // `focus()` is a no-op, so doing nothing keeps the keyboard state intact.
+    // A timestamp keeps later programmatic focus (`term.focus()` after a
+    // reconnect) working normally.
+    let lastTouchAt = 0;
+    let lastTouchSuppressesKeyboard = false;
+    // Touch devices (phones/tablets) — only there is the "DOM focus survived,
+    // keyboard was dismissed" case below worth handling.
+    const coarsePointer = window.matchMedia
+      ? window.matchMedia("(pointer: coarse)")
+      : null;
+    const isTouchDevice = () => !!(coarsePointer && coarsePointer.matches);
+
+    // Focus the terminal so the soft keyboard is (re)shown. Browsers keep the
+    // DOM focus on the textarea after the user hides the keyboard (with the
+    // keyboard's own hide key, or by dismissing it from the system bar), and
+    // focusing an already-focused element is a no-op — so the keyboard never
+    // came back when the terminal was tapped again. Cycling through blur while
+    // the keyboard is known to be hidden restores it; both calls run inside the
+    // user gesture that lets the browser open the keyboard at all.
+    // One tap reaches this twice (the touchstart handler and the synthesized
+    // click), so a focus attempt in the same gesture is not repeated: a second
+    // blur/focus would only make the keyboard flicker.
+    //
+    // `latin` is a best-effort hint used when a status-bar modifier toggle was
+    // tapped (the next key is an ASCII combination). Browsers expose no API to
+    // select an IME or its language, so only `inputmode` is set: `latin` asks
+    // for a Latin-script keyboard where it is supported and degrades to the
+    // normal text keyboard elsewhere. The user's IME language is not changed.
+    let lastSoftKeyboardFocusAt = 0;
+    function focusSoftKeyboard(latin = false) {
+      const ta = term.textarea;
+      if (!ta) return;
+      const inputMode = latin ? "latin" : "text";
+      if (ta.inputMode !== inputMode) ta.inputMode = inputMode;
+      const now = performance.now();
+      const alreadyHandled = now - lastSoftKeyboardFocusAt < 500;
+      if (!alreadyHandled && isTouchDevice() &&
+          document.activeElement === ta && !softKeyboardVisible()) {
+        ta.blur();
+      }
+      lastSoftKeyboardFocusAt = now;
+      term.focus();
+    }
+
+    // Status-bar soft key that arms a modifier for the next key, or null. This
+    // is the **only** status-bar hit test that may open the soft keyboard:
+    // CTRL/ALT/SHIFT arm a modifier, so the next key has to be typed. ESC/TAB
+    // fire immediately, and mode tiles, second-level menu items, the unlock
+    // tile and the empty part of the bar are plain actions — they must never
+    // pop the keyboard (see the touchstart handler below).
+    function stickyModifierTokenAt(clientX, clientY) {
+      const cell = terminalCellAt(clientX, clientY);
+      if (!cell || cell.row !== term.rows - 1) return null;
+      const token = stickyTokenAt(cell.column);
+      if (!token) return null;
+      if (token.name !== "CTRL" && token.name !== "ALT" && token.name !== "SHIFT") return null;
+      return token;
+    }
+
+    $("terminal-wrap").addEventListener("touchstart", (event) => {
+      if (event.touches.length !== 1) return;
+      const ta = term.textarea;
+      if (!ta) return;
+      lastTouchAt = performance.now();
+      const touch = event.touches[0];
+      const cell = terminalCellAt(touch.clientX, touch.clientY);
+      if (cell !== null && cell.row > 0 && cell.row < term.rows - 1) {
+        // Pane content: open the keyboard here, in the gesture, instead of
+        // relying on xterm's synthetic mousedown focus (a no-op when the
+        // textarea kept focus while the keyboard was hidden).
+        lastTouchSuppressesKeyboard = false;
+        focusSoftKeyboard(false);
+        return;
+      }
+      if (stickyModifierTokenAt(touch.clientX, touch.clientY)) {
+        // Arming Ctrl/Alt/Shift means the next key is a combination typed on
+        // the soft keyboard: open it right away (inside the user gesture) and
+        // ask for a Latin keyboard, since the combination itself is ASCII.
+        lastTouchSuppressesKeyboard = false;
+        focusSoftKeyboard(true);
+        return;
+      }
+      // Tab bar, the rest of the status bar, frame margins: never change the
+      // keyboard state. An already-focused textarea makes xterm's own focus a
+      // no-op (nothing to do); otherwise suppress it so the keyboard stays
+      // closed.
+      lastTouchSuppressesKeyboard = false;
+      if (document.activeElement === ta || softKeyboardVisible()) return;
+      lastTouchSuppressesKeyboard = true;
+      ta.inputMode = "none";
+    }, { capture: true, passive: true });
+    term.textarea.addEventListener("focus", () => {
+      if (!lastTouchSuppressesKeyboard) return;
+      if (performance.now() - lastTouchAt > 1000) return;
+      lastTouchSuppressesKeyboard = false;
+      term.textarea.blur();
+    });
+
+    // Copy-on-select reaches the browser as OSC 52 (the server broadcasts it
+    // to every client). xterm.js does not touch the clipboard by itself, so
+    // decode it here; double-click word selection then lands in the clipboard
+    // and can be pasted with Cmd+V / Ctrl+Shift+V.
+    function writeBrowserClipboard(text) {
+      const fallback = () => {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand("copy"); } catch (_) { /* ignore */ }
+        ta.remove();
+      };
+      if (navigator.clipboard && window.isSecureContext) {
+        navigator.clipboard.writeText(text).catch(fallback);
+      } else {
+        fallback();
+      }
+    }
+    term.parser.registerOscHandler(52, (data) => {
+      const sep = data.indexOf(";");
+      const payload = sep >= 0 ? data.slice(sep + 1) : data;
+      if (!payload || payload === "?") return true;
+      try {
+        const raw = atob(payload);
+        const bytes = Uint8Array.from(raw, (c) => c.charCodeAt(0));
+        writeBrowserClipboard(new TextDecoder().decode(bytes));
+      } catch (_) { /* malformed OSC 52 */ }
+      return true;
+    });
+
+    // Enable xterm's mouse reporting to the same level the TUI client uses.
+    // xterm then emits SGR mouse sequences through onData; we convert them to
+    // zeg `mouse_event` actions so clicks on the tab bar/menu reach the UI.
+    const MOUSE_ENABLE = "\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h";
+    const MOUSE_DISABLE = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l";
+    let mouseEnabled = false;
+    function setMouseEnabled(enabled) {
+      if (mouseEnabled === enabled) return;
+      mouseEnabled = enabled;
+      term.write(enabled ? MOUSE_ENABLE : MOUSE_DISABLE);
+    }
+
+    // Mouse mode off: let the browser select text natively and show the
+    // top-bar button that can turn mouse handling back on. The in-terminal
+    // bottom menu cannot be clicked in that state because xterm reporting is
+    // off (that is what makes native selection work again).
+    function setMouseUI(active) {
+      setMouseEnabled(active);
+      enableMouseBtn.hidden = active;
+      if (!active) enableMouseBtn.disabled = false;
+    }
+
+    let ws = null;
+    let resizeTimer = 0;
+    // Mobile soft keyboards have no Ctrl/Alt keys. Tapping the CTRL/ALT token
+    // in the status bar arms that modifier for the next key press; the server
+    // highlights the token and the browser clears it after sending the key.
+    let stickyCtrl = false;
+    let stickyAlt = false;
+    let stickyShift = false;
+    // True between the press and release that toggled a modifier token, so the
+    // matching release is swallowed instead of cancelling the new selection.
+    let stickyTokenClickActive = false;
+    // True while the terminal size changed but the debounced terminal_resize
+    // has not been sent yet. Frames from the server still describe the old
+    // width; writing them into the resized terminal wraps the status bar into
+    // a second row, so they are dropped until the resize is forwarded.
+    let resizePending = false;
+    // True after terminal_resize was sent and until the server's full repaint
+    // for the new size arrives. xterm reflows its buffer on its own resize, so
+    // a frame rendered for the old size (still in flight) would be wrapped into
+    // extra rows: the status bar ends up above the tab bar and absolute click
+    // coordinates miss their targets. Only the server's post-resize repaint
+    // (it starts with a clear-screen) is painted.
+    let awaitingRepaint = false;
+    let awaitingRepaintTimer = 0;
+    let attached = false;
+    // Set by the server when the connection authenticated with a read-only
+    // login token (`zeg web --create-read-only-token`): renders keep flowing
+    // and resizes are still sent, but input frames are suppressed (the gateway
+    // drops them too).
+    let readOnly = false;
+
+    function setStatus(text, kind = "") {
+      statusText.textContent = text;
+      statusDot.className = kind;
+    }
+
+    // Fullscreen: expand the page and hide the toolbar so the terminal owns
+    // the screen. The toolbar disappears immediately (body.fullscreen), which
+    // also works as a CSS-only fallback when the browser refuses element
+    // fullscreen (common on phones). Native fullscreen is requested on top of
+    // that when available; Escape then restores the toolbar through
+    // `fullscreenchange`. The button stays visible in the toolbar so it can be
+    // used again right after a fallback fullscreen, and to leave native
+    // fullscreen on browsers that do not provide their own exit control.
+    const fullscreenEl = () =>
+      document.fullscreenElement || document.webkitFullscreenElement || null;
+    let immersiveFullscreen = false;
+    let fallbackFullscreen = false;
+
+    function applyFullscreenUI() {
+      document.body.classList.toggle("fullscreen", immersiveFullscreen);
+      document.body.classList.toggle(
+        "fallback-fullscreen", immersiveFullscreen && fallbackFullscreen);
+      fullscreenBtn.setAttribute("aria-pressed", immersiveFullscreen ? "true" : "false");
+      const label = immersiveFullscreen ? "Exit fullscreen" : "Enter fullscreen";
+      fullscreenBtn.title = label;
+      fullscreenBtn.setAttribute("aria-label", label);
+      // The `?debug=1` overlay shows the fullscreen flag and insets; refresh it
+      // as soon as the class flips (the CSS-only fallback fires no event).
+      if (window.__zegDebugRender) window.__zegDebugRender();
+      // The viewport size changes, so refit once the browser has re-laid out.
+      // Resample the visual viewport as well: some browsers report the
+      // fullscreen geometry late, and a stale `--app-height`/`--app-top` would
+      // leave blank bands after leaving fullscreen.
+      scheduleViewportSync();
+      requestAnimationFrame(() => {
+        scheduleViewportSync();
+        // Forward the new size right away instead of waiting for the debounce:
+        // until the server repaints for it the terminal only holds
+        // dropped/stale frames (the chrome would sit in the wrong rows after
+        // leaving fullscreen).
+        const before = `${term.cols}x${term.rows}`;
+        fitTerminal(false);
+        if (`${term.cols}x${term.rows}` !== before) {
+          clearTimeout(resizeTimer);
+          sendResize();
+        }
+      });
+    }
+
+    function updateFullscreenUI() {
+      immersiveFullscreen = !!fullscreenEl();
+      fallbackFullscreen = false;
+      applyFullscreenUI();
+    }
+
+    function leaveFullscreen() {
+      immersiveFullscreen = false;
+      fallbackFullscreen = false;
+      applyFullscreenUI();
+      term.focus();
+    }
+
+    async function toggleFullscreen() {
+      if (immersiveFullscreen) {
+        leaveFullscreen();
+        if (fullscreenEl()) {
+          try {
+            await (document.exitFullscreen
+              ? document.exitFullscreen()
+              : document.webkitExitFullscreen());
+          } catch (_) {
+            // Native fullscreen survived; reflect that so the next click can
+            // try to leave it again.
+            updateFullscreenUI();
+          }
+        }
+        return;
+      }
+
+      // Hide the toolbar first: on phones this is the part that actually
+      // frees screen space, and it must not depend on the Fullscreen API.
+      immersiveFullscreen = true;
+      fallbackFullscreen = false;
+      applyFullscreenUI();
+      if (fullscreenEl()) return;
+      // Some mobile browsers leave the request pending forever instead of
+      // rejecting it. In that case the toolbar is already hidden, so switch to
+      // the fallback UI (with its floating exit button) after a short grace
+      // period rather than trapping the user without a way back.
+      setTimeout(() => {
+        if (immersiveFullscreen && !fullscreenEl()) {
+          fallbackFullscreen = true;
+          applyFullscreenUI();
+        }
+      }, 800);
+      try {
+        const root = document.documentElement;
+        const request = root.requestFullscreen || root.webkitRequestFullscreen;
+        if (!request) {
+          fallbackFullscreen = true;
+          applyFullscreenUI();
+          return;
+        }
+        await request.call(root);
+      } catch (_) {
+        // Keep the CSS-only fullscreen fallback (toolbar hidden, page fills the
+        // viewport); the floating close button gets the user back.
+        fallbackFullscreen = true;
+        applyFullscreenUI();
+        return;
+      }
+      // Entering may not dispatch an event on every mobile browser; re-read the
+      // actual state, but keep the fallback when native fullscreen is absent.
+      if (fullscreenEl()) {
+        updateFullscreenUI();
+      } else {
+        fallbackFullscreen = true;
+        applyFullscreenUI();
+      }
+    }
+
+    fullscreenBtn.addEventListener("click", toggleFullscreen);
+    exitFullscreenBtn.addEventListener("click", leaveFullscreen);
+    document.addEventListener("fullscreenchange", updateFullscreenUI);
+    document.addEventListener("webkitfullscreenchange", updateFullscreenUI);
+
+    function showHint(html) {
+      hint.innerHTML = html;
+      hint.style.display = html ? "block" : "none";
+    }
+
+    // The token is only needed to open the socket. Once the connection is up it
+    // is hidden (on phones this frees a whole row of the header); it comes back
+    // when the connection drops so reconnecting does not require retyping.
+    // `body.connected` additionally lets CSS hide the title and the session
+    // picker on narrow portrait screens (see the stylesheet).
+    function setConnectedUI(connected) {
+      tokenInput.hidden = connected;
+      document.body.classList.toggle("connected", connected);
+      // The picker may still be open when the session field is hidden.
+      if (connected) hideSessionMenu();
+    }
+
+    function fitTerminal(notify = true) {
+      const before = `${term.cols}x${term.rows}`;
+      try { fit.fit(); } catch (_) { /* container not laid out yet */ }
+      if (`${term.cols}x${term.rows}` !== before) {
+        // xterm reflowed the old frame to the new size: lines wrap into extra
+        // rows and the buffer scrolls, which leaves the chrome (tab bar, status
+        // bar) in the wrong rows until the server repaints. Drop the reflowed
+        // content instead of showing it, and wait for a clean full repaint.
+        try { term.clear(); } catch (_) { /* ignore */ }
+        awaitingRepaint = true;
+      }
+      // Width changes reflow the buffer and can leave the viewport scrolled
+      // away from the live frame; keep the newest rows visible.
+      try { term.scrollToBottom(); } catch (_) { /* ignore */ }
+      positionStickyBadges();
+      if (notify) scheduleResize();
+    }
+
+    // Coalesce rapid size changes (dragging the browser window) into one
+    // terminal_resize after 80ms of quiet, matching the native client.
+    function scheduleResize() {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        resizePending = false;
+        return;
+      }
+      resizePending = true;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(sendResize, 80);
+    }
+
+    function sendResize() {
+      resizePending = false;
+      clearTimeout(resizeTimer);
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        awaitingRepaint = false;
+        clearTimeout(awaitingRepaintTimer);
+        return;
+      }
+      // After the first attach every size change waits for the server's full
+      // repaint (`\x1b[2J`). The attach render itself is a normal frame, so the
+      // very first resize (sent before attaching) must not wait for a clear.
+      awaitingRepaint = attached;
+      clearTimeout(awaitingRepaintTimer);
+      if (awaitingRepaint) {
+        // Never stay blank forever when the session is busy or silent: fall
+        // back to painting whatever arrives next.
+        awaitingRepaintTimer = setTimeout(() => { awaitingRepaint = false; }, 1500);
+      }
+      ws.send(JSON.stringify({
+        terminal_resize: { new_size: { cols: term.cols, rows: term.rows } },
+      }));
+    }
+
+    function sendAttach() {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({
+        attach_client: {
+          cli_assets: { terminal_window_size: { cols: term.cols, rows: term.rows } },
+          is_web_client: true,
+        },
+      }));
+      attached = true;
+    }
+
+    function sendInput(data) {
+      if (readOnly || !ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({
+        action: { action: { write: { bytes: data } }, is_cli_client: true },
+      }));
+    }
+
+    // Keyboard input is sent as `key` events (not raw writes) so the server
+    // applies the active input mode: status-bar rename/search fields receive
+    // the characters instead of the focused pane. Mirrors the TUI client's
+    // legacy KeyWithModifier encoding.
+    // KeyModifier mask bits: ctrl=1, alt=2, shift=4.
+    function sendKeyMessage(bareKey, mask, raw) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({
+        key: {
+          key: {
+            bare_key: bareKey,
+            // Integer bitmask: ctrl=1, alt=2, shift=4, super=8.
+            key_modifiers: mask,
+          },
+          raw_bytes: raw,
+          is_kitty_keyboard_protocol: false,
+        },
+      }));
+    }
+
+    function sendStickyState() {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({
+        web_sticky_modifiers: { ctrl: stickyCtrl, alt: stickyAlt, shift: stickyShift },
+      }));
+    }
+
+    // Drop every armed modifier without reporting it upstream (reconnect and
+    // disconnect paths). Also syncs the keycap overlay.
+    function resetStickyModifiers() {
+      stickyCtrl = false;
+      stickyAlt = false;
+      stickyShift = false;
+      stickyTokenClickActive = false;
+      renderStickyBadges();
+    }
+
+    function clearStickyModifiers() {
+      if (!stickyCtrl && !stickyAlt && !stickyShift) return;
+      resetStickyModifiers();
+      sendStickyState();
+    }
+
+    // Mirror the armed status-bar modifiers as keycaps in the terminal's
+    // top-right corner. The DOM order (CTRL, ALT, SHIFT) is the display order;
+    // only armed modifiers are visible and the overlay hides when none are.
+    function renderStickyBadges() {
+      const active = { ctrl: stickyCtrl, alt: stickyAlt, shift: stickyShift };
+      let any = false;
+      for (const el of stickyBadges.children) {
+        const on = !!active[el.dataset.mod];
+        el.hidden = !on;
+        if (on) any = true;
+      }
+      stickyBadges.hidden = !any;
+      if (any) positionStickyBadges();
+    }
+
+    // Align the keycaps to the character grid: vertically centered on the tab
+    // bar row (row 0), and flush with the rightmost terminal column (the
+    // frame's right border line). `.xterm-screen` is exactly rows x cols
+    // cells, so it supplies both the cell height and the grid's right edge;
+    // the wrap's right edge may be up to one cell wider after FitAddon floors
+    // the column count.
+    function positionStickyBadges() {
+      if (stickyBadges.hidden) return;
+      const screen = $("terminal").querySelector(".xterm-screen");
+      if (!screen || term.rows <= 0) return;
+      const wrapRect = $("terminal-wrap").getBoundingClientRect();
+      const screenRect = screen.getBoundingClientRect();
+      if (!(screenRect.width > 0) || !(screenRect.height > 0)) return;
+      const cellHeight = screenRect.height / term.rows;
+      const badgeHeight = stickyBadges.offsetHeight;
+      stickyBadges.style.top =
+        `${screenRect.top - wrapRect.top + (cellHeight - badgeHeight) / 2}px`;
+      stickyBadges.style.right = `${wrapRect.right - screenRect.right}px`;
+    }
+
+    // Rect of the character grid, or null before xterm has laid it out. The
+    // grid is exactly rows x cols cells, so it supplies the cell size and both
+    // edges for hit testing (the wrap may be up to one cell wider/taller after
+    // FitAddon floors the counts).
+    function terminalGridRect() {
+      const screen = $("terminal").querySelector(".xterm-screen");
+      if (!screen || term.rows <= 0 || term.cols <= 0) return null;
+      const rect = screen.getBoundingClientRect();
+      if (!(rect.width > 0) || !(rect.height > 0)) return null;
+      return rect;
+    }
+
+    // 0-based terminal cell under a viewport point, or null when the point is
+    // outside the character grid (wrap padding, or the blank remainder below
+    // the last row).
+    function terminalCellAt(clientX, clientY) {
+      const rect = terminalGridRect();
+      if (!rect) return null;
+      if (clientY < rect.top || clientY >= rect.bottom) return null;
+      if (clientX < rect.left || clientX >= rect.right) return null;
+      return {
+        row: Math.min(term.rows - 1, Math.max(0,
+          Math.floor((clientY - rect.top) / (rect.height / term.rows)))),
+        column: Math.min(term.cols - 1, Math.max(0,
+          Math.floor((clientX - rect.left) / (rect.width / term.cols)))),
+      };
+    }
+
+    // 0-based terminal row under a viewport y coordinate, or null when the
+    // point is outside the character grid. Used by the keycap alignment and by
+    // the mobile soft-keyboard suppression.
+    function terminalRowAt(clientY) {
+      const rect = terminalGridRect();
+      if (!rect) return null;
+      if (clientY < rect.top || clientY >= rect.bottom) return null;
+      return Math.min(term.rows - 1, Math.max(0,
+        Math.floor((clientY - rect.top) / (rect.height / term.rows))));
+    }
+
+    // Row 0 is the tab bar and the last row is the status bar; only the rows
+    // in between are pane content where a mobile soft keyboard makes sense.
+    function isTerminalContentPoint(clientY) {
+      const row = terminalRowAt(clientY);
+      return row !== null && row > 0 && row < term.rows - 1;
+    }
+
+    // xterm modifier parameter: 1 + shift(1) + alt(2) + ctrl(4).
+    function xtermModifierMask(mods) {
+      const v = parseInt(mods, 10);
+      if (!Number.isFinite(v)) return 0;
+      const bits = v - 1;
+      return ((bits & 4) ? 1 : 0) | ((bits & 2) ? 2 : 0) | ((bits & 1) ? 4 : 0);
+    }
+
+    function xtermModifierParam(mask) {
+      return 1 + ((mask & 4) ? 1 : 0) + ((mask & 2) ? 2 : 0) + ((mask & 1) ? 4 : 0);
+    }
+
+    // Encode sticky modifiers into the raw bytes a pane would receive when a
+    // key is not handled by a zeg keybinding (plain writes go to the PTY).
+    function applyStickyRaw(raw, cp, ctrl, alt) {
+      let out = raw;
+      if (ctrl) {
+        if (cp >= 0x40 && cp <= 0x5f) out = String.fromCharCode(cp & 0x1f);
+        else if (cp >= 0x61 && cp <= 0x7a) out = String.fromCharCode(cp - 0x60);
+        else if (cp === 0x20) out = "\x00";
+        else if (cp === 0x3f) out = "\x7f";
+      }
+      if (alt) out = "\x1b" + out;
+      return out;
+    }
+
+    // US-layout shifted symbols for sticky Shift on soft keyboards. Letters
+    // are handled separately (uppercase without a Shift mask, matching the
+    // legacy encoding keybindings use for e.g. `H`/`L`).
+    const SHIFTED_SYMBOLS = {
+      "1": "!", "2": "@", "3": "#", "4": "$", "5": "%", "6": "^",
+      "7": "&", "8": "*", "9": "(", "0": ")", "-": "_", "=": "+",
+      "[": "{", "]": "}", "\\": "|", ";": ":", "'": "\"", ",": "<",
+      ".": ">", "/": "?", "`": "~",
+    };
+
+    // Add sticky modifiers to an xterm CSI/SS3 sequence (arrows, F-keys, ...).
+    function addStickyModifier(data, extraMask) {
+      if (!extraMask) return data;
+      let m = /^\x1b\[([0-9;]*)([A-Za-z~])$/.exec(data);
+      if (m) {
+        const params = m[1] ? m[1].split(";") : [];
+        const base = params.length > 1 ? parseInt(params[1], 10) - 1 : 0;
+        const mask = base | extraMask;
+        if (m[2] === "~") {
+          const code = params[0] || "1";
+          return `\x1b[${code};${xtermModifierParam(mask)}~`;
+        }
+        const first = params[0] || "1";
+        return `\x1b[${first};${xtermModifierParam(mask)}${m[2]}`;
+      }
+      m = /^\x1bO([A-Za-z])$/.exec(data);
+      if (m) return `\x1b[1;${xtermModifierParam(extraMask)}${m[1]}`;
+      return data;
+    }
+
+    function sendEscapeKey(data, extraMask) {
+      const raw = addStickyModifier(data, extraMask);
+      let m = /^\x1b\[([0-9;]*)([A-Za-z~])$/.exec(data);
+      if (m) {
+        const params = m[1] ? m[1].split(";") : [];
+        const final = m[2];
+        const code = params.length > 0 && params[0] !== "" ? parseInt(params[0], 10) : 0;
+        const mask = (params.length > 1 ? xtermModifierMask(params[1]) : 0) | extraMask;
+        const named = {
+          A: { up: {} }, B: { down: {} }, C: { right: {} }, D: { left: {} },
+          H: { home: {} }, F: { end: {} },
+          P: { f: 1 }, Q: { f: 2 }, R: { f: 3 }, S: { f: 4 },
+        }[final];
+        if (named) { sendKeyMessage(named, mask, raw); return true; }
+        if (final === "Z") { sendKeyMessage({ tab: {} }, 4 | extraMask, raw); return true; }
+        if (final === "~") {
+          const fkeys = { 15: 5, 17: 6, 18: 7, 19: 8, 20: 9, 21: 10, 23: 11, 24: 12 };
+          if (fkeys[code]) { sendKeyMessage({ f: fkeys[code] }, mask, raw); return true; }
+          const special = {
+            1: { home: {} }, 2: { insert: {} }, 3: { delete: {} }, 4: { end: {} },
+            5: { page_up: {} }, 6: { page_down: {} }, 7: { home: {} }, 8: { end: {} },
+          }[code];
+          if (special) { sendKeyMessage(special, mask, raw); return true; }
+        }
+        return false;
+      }
+      m = /^\x1bO([A-Za-z])$/.exec(data);
+      if (m) {
+        const named = {
+          A: { up: {} }, B: { down: {} }, C: { right: {} }, D: { left: {} },
+          H: { home: {} }, F: { end: {} },
+          P: { f: 1 }, Q: { f: 2 }, R: { f: 3 }, S: { f: 4 },
+        }[m[1]];
+        if (named) { sendKeyMessage(named, extraMask, raw); return true; }
+      }
+      // ESC + one printable character is the legacy Alt+char encoding (e.g.
+      // `Option+Shift+=` -> ESC `+`). Forward it as a real key event so Alt
+      // keybindings resolve; an unbound Alt+key falls back to writing the
+      // same bytes to the pane, exactly as before.
+      m = /^\x1b([\x20-\x7e])$/.exec(data);
+      if (m) {
+        sendKeyMessage({ char: m[1].charCodeAt(0) }, 2 | extraMask, raw);
+        return true;
+      }
+      return false;
+    }
+
+    function sendKeyInput(data) {
+      if (readOnly || !data) return;
+      const stickyMask = (stickyCtrl ? 1 : 0) | (stickyAlt ? 2 : 0) | (stickyShift ? 4 : 0);
+      if (data.startsWith("\x1b[200~")) {
+        // Paste is not a key press: cancel armed modifiers instead of
+        // applying them to the pasted text.
+        clearStickyModifiers();
+        const end = "\x1b[201~";
+        const inner = data.endsWith(end)
+          ? data.slice("\x1b[200~".length, data.length - end.length)
+          : data.slice("\x1b[200~".length);
+        sendKeyInput(inner);
+        return;
+      }
+      if (data.length > 1 && data.startsWith("\x1b")) {
+        if (sendEscapeKey(data, stickyMask)) {
+          clearStickyModifiers();
+          return;
+        }
+        // Unknown escape sequence (e.g. Alt+key): preserve the old behaviour
+        // and write the raw bytes to the active pane.
+        sendInput(data);
+        clearStickyModifiers();
+        return;
+      }
+      if (data === "\x1b") {
+        sendKeyMessage({ esc: {} }, stickyMask, stickyAlt ? "\x1b\x1b" : "\x1b");
+        clearStickyModifiers();
+        return;
+      }
+      for (const ch of data) {
+        const cp = ch.codePointAt(0);
+        const ctrl = stickyCtrl;
+        const alt = stickyAlt;
+        const shift = stickyShift;
+        let bare, baseMask = 0, raw = ch;
+        if (cp === 0x09) {
+          bare = { tab: {} };
+          // Shift+Tab is backtab in legacy terminals.
+          if (shift && !ctrl && !alt) raw = "\x1b[Z";
+        } else if (cp === 0x0d || cp === 0x0a) {
+          bare = { enter: {} };
+        } else if (cp === 0x7f) {
+          bare = { backspace: {} };
+        } else if (cp === 0x00) {
+          bare = { char: 32 }; baseMask = 1; // Ctrl+Space
+        } else if (cp >= 1 && cp <= 26) {
+          bare = { char: 96 + cp }; baseMask = 1;
+        } else if (cp >= 0x1c && cp <= 0x1f) {
+          // C0 controls for Ctrl+punctuation (xterm.js encodes Ctrl+] this
+          // way): forward the modified key, not a raw control character.
+          bare = { char: cp + 0x40 }; baseMask = 1;
+        } else {
+          bare = { char: cp };
+        }
+
+        // Shift+letter is sent as the uppercase legacy character (no Shift
+        // mask), which is how terminals encode it and how `H`/`L` bindings
+        // are written. Shift+symbol keeps the key event but sends the shifted
+        // US-layout symbol to the pane.
+        let shiftMask = shift ? 4 : 0;
+        if (shift && !ctrl && !alt && cp !== 0 && baseMask === 0) {
+          if (cp >= 0x61 && cp <= 0x7a) {
+            const upper = cp - 32;
+            shiftMask = 0;
+            bare = { char: upper };
+            raw = String.fromCharCode(upper);
+          } else if (cp >= 0x41 && cp <= 0x5a) {
+            shiftMask = 0;
+          } else if (SHIFTED_SYMBOLS[ch]) {
+            raw = SHIFTED_SYMBOLS[ch];
+          }
+        }
+
+        raw = applyStickyRaw(raw, cp, ctrl && !(baseMask & 1), alt && !(baseMask & 2));
+        sendKeyMessage(bare, baseMask | (ctrl ? 1 : 0) | (alt ? 2 : 0) | shiftMask, raw);
+        if (ctrl || alt || shift) clearStickyModifiers();
+      }
+    }
+
+    // Find a CTRL/ALT/SHIFT/ESC action token in the status bar row at
+    // 0-based `column`. A following " +" belongs to the modifier toggle; a
+    // tight "CTRL+f"/"ALT+p" key hint does not (that is a shortcut tile).
+    // Locked mode separates its tokens with `\u2502` (`ALT +\u2502 SHIFT +\u2502 ESC`), so
+    // that separator is a valid token boundary as well.
+    // A toggle stands alone and spells its plus: after the `+` only padding, a
+    // `\u2502` separator or the end of the row may follow. That is what keeps the
+    // expanded hint block's shared ` ALT + ` prefix (` ALT + p PANE | ...`), every
+    // mode / second-level menu label and a bare `ALT` word out of this hit test
+    // — those are menu items, not modifier toggles.
+    function stickyTokenAt(column) {
+      if (term.rows <= 0) return null;
+      const line = term.buffer.active.getLine(term.buffer.active.baseY + term.rows - 1);
+      if (!line) return null;
+      const text = line.translateToString(true);
+      const re = /\b(CTRL|ALT|SHIFT|TAB|ESC)\b/g;
+      let m;
+      while ((m = re.exec(text)) !== null) {
+        const start = m.index;
+        const prev = start > 0 ? text[start - 1] : " ";
+        // Status-bar tokens start a word after padding or a `\u2502` separator;
+        // text inside an input field (e.g. typed "ALT") is preceded by `[`
+        // or another character.
+        if (prev !== " " && prev !== "\u2502" && prev !== "|") continue;
+        let end = start + m[0].length;
+        // ESC and TAB are keys, not modifiers: they fire immediately and never
+        // stay armed. TAB exists because a phone keyboard has no Tab key.
+        if (m[1] === "ESC" || m[1] === "TAB") {
+          if (column >= start && column < end) return { name: m[1] };
+          continue;
+        }
+        if (text[end] === "+") continue;
+        let j = end;
+        while (j < text.length && text[j] === " ") j++;
+        // A modifier toggle always spells the plus (` ALT + `); a bare
+        // `ALT` word is a menu label, never a toggle.
+        if (text[j] !== "+") continue;
+        end = j + 1;
+        // Standalone toggle only (see above): ` ALT + p PANE ` is the hint
+        // block's shared prefix, not a toggle.
+        let k = end;
+        while (k < text.length && text[k] === " ") k++;
+        if (k < text.length && text[k] !== "\u2502" && text[k] !== "|") continue;
+        if (column >= start && column < end) return { name: m[1] };
+      }
+      return null;
+    }
+
+    // SGR mouse: ESC [ < Cb ; Cx ; Cy (M|m). Mirrors zeg's keyboard parser:
+    // low two bits = button, 32 = motion, 64 = wheel, 4/8/16 = shift/alt/ctrl.
+    function parseSgrMouse(data) {
+      const m = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])$/.exec(data);
+      if (!m) return null;
+      const cb = Number(m[1]);
+      const cx = Number(m[2]);
+      const cy = Number(m[3]);
+      const isRelease = m[4] === "m";
+      const motion = (cb & 32) !== 0;
+      const wheel = (cb & 64) !== 0;
+      const btn = cb & 3;
+      return {
+        event_type: motion ? "motion" : (isRelease ? "release" : "press"),
+        left: !wheel && btn === 0,
+        middle: !wheel && btn === 1,
+        right: !wheel && btn === 2,
+        wheel_up: wheel && btn === 0,
+        wheel_down: wheel && btn === 1,
+        shift: (cb & 4) !== 0,
+        alt: (cb & 8) !== 0,
+        ctrl: (cb & 16) !== 0,
+        position: { line: cy, column: cx },
+      };
+    }
+
+    // Server-side link hit-testing sends this after a click. Only allow
+    // protocols that make sense for a terminal link; never trust the server
+    // (or terminal output) to inject javascript:/data: URLs.
+    function openExternalUrl(url) {
+      try {
+        const target = new URL(url, location.href);
+        if (target.protocol !== "http:" && target.protocol !== "https:" &&
+            target.protocol !== "mailto:") return;
+        if (target.protocol === "mailto:") {
+          location.href = target.href;
+          return;
+        }
+        // `noopener` makes window.open return null even when it succeeds, so
+        // open normally and drop the opener reference instead.
+        const opened = window.open(target.href, "_blank");
+        if (opened) {
+          try { opened.opener = null; } catch (_) { /* ignore */ }
+        } else {
+          location.href = target.href;
+        }
+      } catch (_) { /* ignore malformed URL */ }
+    }
+
+    function sendMouse(event) {
+      if (readOnly || !ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({
+        action: { action: { mouse_event: { event } }, is_cli_client: true },
+      }));
+    }
+
+    // Directory this page is served from (`""` at the server root). The page
+    // must work both at `/` and under a path prefix such as `/user/<uid>/`
+    // (frp/reverse proxies route tenants by prefix and never strip it), so
+    // every URL is built relative to `location.pathname` instead of the host
+    // root.
+    function basePath() {
+      const p = location.pathname;
+      if (p.endsWith("/")) return p.slice(0, -1);
+      const slash = p.lastIndexOf("/");
+      return slash <= 0 ? "" : p.slice(0, slash);
+    }
+
+    // The header brand (favicon + "Zeg terminal") links back to the portal's
+    // "My terminal" page. Only a page served from a portal user path
+    // (`/user/<uid>/`) has one: a local gateway (`zeg web --serve` at `/`)
+    // shares its origin with nothing else, so the brand stays plain text
+    // there instead of becoming a dead link. `target="_top"` keeps the jump
+    // in the top-level tab even when the page is framed by `/terminal`.
+    function wireTitleLink() {
+      const brand = $("brand");
+      if (!/^\/user\/[^/]+$/.test(basePath())) {
+        brand.removeAttribute("href");
+        brand.removeAttribute("target");
+        brand.removeAttribute("title");
+        return;
+      }
+      brand.href = "/my-terminal";
+    }
+    wireTitleLink();
+
+    // The token is optional: a page served under a portal's user path
+    // (`/user/<uid>/`) is authenticated by the portal itself (Traefik
+    // forwardAuth copies the logged-in user into `X-Zeg-Uid`), so a plain link
+    // from the portal opens the session without a token. Locally (no such
+    // header) the gateway still answers 401, and the field is there for it.
+    function wsUrl(session, token) {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const base = `${proto}//${location.host}${basePath()}/ws/${encodeURIComponent(session)}`;
+      return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+    }
+
+    function disconnect(reason = "disconnected") {
+      resizePending = false;
+      clearTimeout(resizeTimer);
+      awaitingRepaint = false;
+      clearTimeout(awaitingRepaintTimer);
+      resetStickyModifiers();
+      if (ws) {
+        const old = ws;
+        ws = null;
+        try { old.close(); } catch (_) { /* ignore */ }
+      }
+      attached = false;
+      setMouseEnabled(false);
+      enableMouseBtn.hidden = true;
+      setConnectedUI(false);
+      connectBtn.disabled = false;
+      disconnectBtn.disabled = true;
+      setStatus(reason);
+    }
+
+    function connect() {
+      const session = sessionInput.value.trim();
+      const token = tokenInput.value.trim();
+      if (!session) {
+        setStatus("a session name is required", "err");
+        showHint(`List sessions with <code>zeg web --status</code>; enable one with <code>zeg web --session &lt;name&gt; --up</code>.`);
+        return;
+      }
+      setPageTitle(session);
+      disconnect();
+      showHint("");
+      // Drop whatever the previous session left on screen instead of appending
+      // to it; the server sends a full repaint as soon as we attach.
+      term.reset();
+      setStatus("connecting…", "busy");
+      connectBtn.disabled = true;
+      disconnectBtn.disabled = false;
+      readOnly = false;
+
+      let socket;
+      try {
+        socket = new WebSocket(wsUrl(session, token));
+      } catch (err) {
+        setStatus("invalid URL", "err");
+        connectBtn.disabled = false;
+        disconnectBtn.disabled = true;
+        return;
+      }
+      ws = socket;
+      let hadError = false;
+
+      socket.onopen = () => {
+        if (ws !== socket) return;
+        setStatus("connected", "ok");
+        setConnectedUI(true);
+        setMouseUI(true);
+        fitTerminal(false);
+        sendResize();
+        resetStickyModifiers();
+        // The attach render is a normal frame (no clear-screen), so do not wait
+        // for the post-resize repaint marker here.
+        awaitingRepaint = false;
+        clearTimeout(awaitingRepaintTimer);
+        sendStickyState();
+        sendAttach();
+        term.focus();
+      };
+
+      socket.onmessage = (event) => {
+        if (ws !== socket) return;
+        let msg;
+        try { msg = JSON.parse(event.data); } catch (_) { return; }
+        if (msg.read_only === true) {
+          readOnly = true;
+          setStatus("connected (read-only)", "ok");
+          showHint("This token is read-only: keyboard and mouse input are disabled\n                (window size changes still apply). Ask for a writable token with\n                <code>zeg web --create-token</code>.");
+        } else if (msg.render && typeof msg.render.content === "string") {
+          // Drop stale-size frames: while the debounced resize is pending, and
+          // after it was sent until the server's full repaint for the new size
+          // arrives. Painting them would wrap the frame into extra rows (the
+          // status bar ends up above the tab bar) and desync the click map.
+          if (resizePending) return;
+          if (awaitingRepaint) {
+            if (msg.render.content.indexOf("\x1b[2J") < 0) return;
+            awaitingRepaint = false;
+            clearTimeout(awaitingRepaintTimer);
+          }
+          term.write(msg.render.content, () => {
+            // The browser may have reflowed/scroll while resizing; pin the
+            // viewport to the bottom so the tab bar and status bar stay at
+            // their terminal rows.
+            try { term.scrollToBottom(); } catch (_) { /* ignore */ }
+          });
+        } else if (msg.open_url && typeof msg.open_url.url === "string") {
+          openExternalUrl(msg.open_url.url);
+        } else if (msg.exit) {
+          const reason = msg.exit.exit_reason || "exited";
+          term.write(`\r\n\x1b[33m[session ${reason}]\x1b[0m\r\n`);
+          disconnect(reason);
+        } else if (msg.set_mouse_mode) {
+          // Honor the session's mouse mode: turning reporting off restores
+          // native browser text selection and reveals the "Enable mouse"
+          // button (the terminal's own menu tile can no longer be clicked).
+          setMouseUI(!!msg.set_mouse_mode.active);
+        } else if (msg.log && Array.isArray(msg.log.lines)) {
+          term.write(`\r\n\x1b[2m${msg.log.lines.join("\r\n")}\x1b[0m\r\n`);
+        } else if (msg.log_error && Array.isArray(msg.log_error.lines)) {
+          term.write(`\r\n\x1b[31m${msg.log_error.lines.join("\r\n")}\x1b[0m\r\n`);
+        }
+      };
+
+      socket.onerror = () => {
+        if (ws !== socket) return;
+        hadError = true;
+        setStatus("connection error (check the session's web channel and token)", "err");
+        showHint(`Make sure <code>zeg web --serve</code> is running and the session's channel is on (<code>zeg web --session &lt;name&gt; --up</code>); <code>zeg web --status</code> shows both.`);
+      };
+
+      socket.onclose = (event) => {
+        if (ws !== socket) return;
+        ws = null;
+        resizePending = false;
+        clearTimeout(resizeTimer);
+        awaitingRepaint = false;
+        clearTimeout(awaitingRepaintTimer);
+        resetStickyModifiers();
+        attached = false;
+        readOnly = false;
+        setMouseEnabled(false);
+        enableMouseBtn.hidden = true;
+        setConnectedUI(false);
+        connectBtn.disabled = false;
+        disconnectBtn.disabled = true;
+        const code = event.code ? ` (${event.code})` : "";
+        setStatus(hadError ? "connection failed (check session, token, or zeg web)" : `disconnected${code}`,
+                  hadError ? "err" : "");
+        term.write("\r\n\x1b[2m[disconnected]\x1b[0m\r\n");
+      };
+    }
+
+    // Paste as a single `paste` action (the server applies bracketed-paste
+    // mode and the active input target), instead of replaying it as key
+    // presses. Capture phase + stopPropagation keeps xterm from also emitting
+    // the pasted text through onData.
+    function sendPaste(text) {
+      if (readOnly || !text || !ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({
+        action: { action: { paste: { chars: text } }, is_cli_client: true },
+      }));
+    }
+    $("terminal").addEventListener("paste", (event) => {
+      const data = event.clipboardData || window.clipboardData;
+      const text = data ? data.getData("text") : "";
+      event.preventDefault();
+      event.stopPropagation();
+      sendPaste(text);
+    }, true);
+
+    term.onData((data) => {
+      const mouse = parseSgrMouse(data);
+      if (mouse) {
+        // Tapping CTRL/ALT (or ALT/SHIFT/ESC while locked) in the status bar
+        // arms that modifier for the next soft-keyboard key instead of
+        // forwarding a pane click. Tokens separated by `│` count too, so the
+        // locked bar's `ALT +│ SHIFT +│ ESC` are all tappable.
+        if (mouse.event_type === "press" && mouse.left && mouse.position.line === term.rows) {
+          const token = stickyTokenAt(mouse.position.column - 1);
+          if (token) {
+            if (token.name === "ESC" || token.name === "TAB") {
+              // Immediate Esc for vim/modal editors, and Tab for shells and
+              // completion menus; cancel any armed modifiers so the next soft
+              // key starts clean.
+              if (token.name === "ESC") sendKeyMessage({ esc: {} }, 0, "\x1b");
+              else sendKeyMessage({ tab: {} }, 0, "\t");
+              clearStickyModifiers();
+              stickyTokenClickActive = true;
+              return;
+            }
+            // Every modifier token arms on a tap — including the collapsed
+            // ` ALT + ` on narrow bars, which used to only expand the hints
+            // (the tap did something, but nothing lit up).
+            stickyTokenClickActive = true;
+            if (token.name === "CTRL") stickyCtrl = !stickyCtrl;
+            else if (token.name === "ALT") stickyAlt = !stickyAlt;
+            else if (token.name === "SHIFT") stickyShift = !stickyShift;
+            renderStickyBadges();
+            sendStickyState();
+            // Let the server see the tap as well: it expands the collapsed
+            // ` ALT + ` hints and highlights the prefix we just armed. Other
+            // tokens have no status-bar action, so this is a no-op for them.
+            sendMouse(mouse);
+            return;
+          }
+        }
+        if (mouse.event_type === "press") stickyTokenClickActive = false;
+        if (mouse.event_type === "release" && stickyTokenClickActive) {
+          // Swallow the release of the modifier-token tap; it must not cancel
+          // the selection that the press just armed.
+          stickyTokenClickActive = false;
+          return;
+        }
+        // Any deliberate mouse action (click, release, wheel) cancels an armed
+        // modifier. Only a keyboard key consumes it.
+        if (mouse.event_type === "press" || mouse.event_type === "release" ||
+            mouse.wheel_up || mouse.wheel_down) {
+          clearStickyModifiers();
+        }
+        sendMouse(mouse);
+        return;
+      }
+      sendKeyInput(data);
+    });
+
+    term.onResize(() => {
+      positionStickyBadges();
+      scheduleResize();
+    });
+
+    new ResizeObserver(() => fitTerminal(true)).observe($("terminal-wrap"));
+    window.addEventListener("resize", () => fitTerminal(true));
+
+    // -----------------------------------------------------------------------
+    // Mobile viewport: keep the terminal inside what the user can actually see
+    // -----------------------------------------------------------------------
+    // The stylesheet sizes `body` from `--app-height`, which is set here from
+    // the visual viewport. That covers the two cases the layout viewport gets
+    // wrong on phones: the soft keyboard (it overlays the page instead of
+    // shrinking it on iOS) and fullscreen/installed mode (the page reaches
+    // under the status/navigation bars). FitAddon then only ever lays out rows
+    // that are on screen, so the bottom frame line and the terminal's status
+    // bar stay visible. The ResizeObserver above refits whenever the body (and
+    // with it `#terminal-wrap`) changes size.
+    const vv = window.visualViewport || null;
+    let vvLastHeight = vv ? vv.height : 0;
+    let vvAppliedHeight = 0;
+    let vvAppliedTop = 0;
+    // True while the soft keyboard is up. Browsers report it as a large drop of
+    // the visual viewport; browser toolbars change the height by far less than
+    // a keyboard, so a 120px threshold filters them out.
+    let softKeyboardOpen = false;
+    let orientationChangedAt = 0;
+    let viewportFrame = 0;
+
+    function softKeyboardVisible() {
+      if (!vv) return false;
+      // iOS leaves `window.innerHeight` untouched when the keyboard opens, so
+      // the difference against the visual viewport is the clearest signal
+      // there. Android shrinks both, hence the state tracked in syncViewport().
+      if (window.innerHeight - vv.height > 150) return true;
+      return softKeyboardOpen;
+    }
+
+    function syncViewport() {
+      viewportFrame = 0;
+      const height = vv ? vv.height : window.innerHeight;
+      if (!(height > 0)) return;
+      if (vv) {
+        // Rotation changes the height legitimately; do not mistake it for the
+        // keyboard opening.
+        const rotationPending = performance.now() - orientationChangedAt < 800;
+        if (!rotationPending && height < vvLastHeight - 120) softKeyboardOpen = true;
+        else if (height > vvLastHeight + 120) softKeyboardOpen = false;
+        vvLastHeight = height;
+      }
+      const rounded = Math.round(height);
+      if (rounded !== vvAppliedHeight) {
+        vvAppliedHeight = rounded;
+        document.documentElement.style.setProperty("--app-height", `${rounded}px`);
+      }
+      // When the keyboard opens, browsers may scroll (pan) the *visual*
+      // viewport to reveal xterm's hidden textarea, leaving the app's top rows
+      // above the visible region. Re-anchor the app to the visible region.
+      // (At a pinch-zoom scale the offset is in zoomed coordinates; follow the
+      // height only and leave the pan to the browser there.)
+      const top = vv && vv.scale <= 1.01 ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+      if (top !== vvAppliedTop) {
+        vvAppliedTop = top;
+        document.documentElement.style.setProperty("--app-top", `${top}px`);
+      }
+    }
+
+    function scheduleViewportSync() {
+      if (viewportFrame) return;
+      viewportFrame = requestAnimationFrame(syncViewport);
+    }
+
+    if (vv) {
+      vv.addEventListener("resize", scheduleViewportSync);
+      // Pinch zoom also changes the visual viewport; keep following it so the
+      // terminal is refitted for the zoomed area as well.
+      vv.addEventListener("scroll", scheduleViewportSync);
+    }
+    // Also sample on window resize: fullscreen transitions on some browsers
+    // resize the window without dispatching a visualViewport resize.
+    window.addEventListener("resize", scheduleViewportSync);
+    window.addEventListener("orientationchange", () => {
+      orientationChangedAt = performance.now();
+      softKeyboardOpen = false;
+      vvLastHeight = vv ? vv.height : 0;
+      scheduleViewportSync();
+    });
+    syncViewport();
+
+    // `?debug=1`: a fixed diagnostic line with the numbers that drive the
+    // mobile viewport behaviour (visual viewport height/offset, screen height
+    // and the safe-area insets actually in effect). Phones have no devtools,
+    // and these values decide whether the terminal fits on the device.
+    if (fontParams.get("debug") === "1") {
+      const line = document.createElement("div");
+      line.style.cssText = "position:fixed;left:4px;bottom:4px;z-index:60;" +
+        "max-width:calc(100% - 8px);padding:2px 5px;border-radius:4px;" +
+        "background:rgba(0,0,0,.72);color:#7bf0b0;pointer-events:none;" +
+        "white-space:pre-wrap;font:11px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace";
+      document.body.appendChild(line);
+      const renderDebug = () => {
+        const view = window.visualViewport;
+        const style = getComputedStyle(document.body);
+        const safe = ["top", "right", "bottom", "left"]
+          .map((side) => style.getPropertyValue(`--safe-${side}`).trim() || "0px")
+          .join(" / ");
+        line.textContent =
+          `vv ${Math.round(view ? view.height : window.innerHeight)}` +
+          ` @${Math.round(view ? view.offsetTop : 0)}` +
+          `  inner ${window.innerHeight}  screen ${window.screen.height}\n` +
+          `safe ${safe}  fullscreen ${immersiveFullscreen ? "on" : "off"}\n` +
+          `app ${style.height} @${style.top}  padding ${style.padding}`;
+      };
+      window.__zegDebugRender = renderDebug;
+      renderDebug();
+      if (vv) vv.addEventListener("resize", renderDebug);
+      window.addEventListener("resize", renderDebug);
+      document.addEventListener("fullscreenchange", renderDebug);
+      document.addEventListener("webkitfullscreenchange", renderDebug);
+    }
+
+    enableMouseBtn.addEventListener("click", () => {
+      if (readOnly || !ws || ws.readyState !== WebSocket.OPEN) return;
+      enableMouseBtn.disabled = true;
+      ws.send(JSON.stringify({
+        action: { action: { toggle_mouse_mode: {} }, is_cli_client: true },
+      }));
+    });
+
+    connectBtn.addEventListener("click", connect);
+    disconnectBtn.addEventListener("click", () => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try { ws.send(JSON.stringify({ client_exited: {} })); } catch (_) { /* ignore */ }
+      }
+      disconnect("disconnected");
+    });
+    tokenInput.addEventListener("keydown", (e) => { if (e.key === "Enter") connect(); });
+    $("terminal-wrap").addEventListener("click", (event) => {
+      if (!isTerminalContentPoint(event.clientY)) return;
+      focusSoftKeyboard(false);
+    });
+
+    // URL parameters: session via ?session= or #session=, token via #token=
+    // (fragment is never sent to the server, so it does not end up in logs).
+    const query = new URLSearchParams(location.search);
+    const hash = new URLSearchParams(location.hash.slice(1));
+    const urlSession = query.get("session") || hash.get("session") || "";
+    const urlToken = hash.get("token") || query.get("token") || "";
+    if (urlSession) sessionInput.value = urlSession;
+    setPageTitle(urlSession);
+    if (urlToken) tokenInput.value = urlToken;
+    // Header label: a portal login already identifies the account, so the
+    // session field is labelled with the user id there. A link that carries
+    // its own token (a shared session) keeps the generic "session" label —
+    // whoever opens it is not necessarily the logged-in user.
+    const portalUser = /^\/user\/([a-z0-9][a-z0-9-]*[a-z0-9])(?:\/|$)/.exec(location.pathname);
+    sessionLabel.textContent = portalUser && !urlToken ? portalUser[1] : "session";
+    // Served under a portal's user path (`/user/<uid>/`), the browser is
+    // already authenticated by the portal (Traefik copies the logged-in user
+    // into `X-Zeg-Uid`), so a session name alone opens the terminal — that is
+    // what a portal's "New session" button and its session list rely on. A
+    // local gateway still needs the token.
+    const portalPath = /^\/user\/[a-z0-9][a-z0-9-]*[a-z0-9](\/|$)/.test(location.pathname);
+    if (urlSession && (urlToken || portalPath)) {
+      // Remove the token from the address bar when it came in via ?token=.
+      if (query.get("token")) {
+        query.delete("token");
+        const qs = query.toString();
+        history.replaceState(null, "", location.pathname + (qs ? "?" + qs : "") + location.hash);
+      }
+      connect();
+    } else {
+      setStatus("disconnected");
+      showHint(`Open this page as <code>?session=&lt;name&gt;#token=&lt;token&gt;</code>, or fill the fields above. Get the token with <code>zeg --session &lt;name&gt; web --status</code>.`);
+    }
+
+    // Session combo: a custom dropdown rather than the browser's native
+    // suggestion list. Native datalists filter their entries by the current
+    // input value, so after picking a session, reopening showed only that one;
+    // they also close/flicker when options change while open. Here reopening
+    // always lists every web-enabled session (typing filters), and options can be
+    // refreshed in place.
+    let allSessions = [];
+    let sessionsFetching = false;
+    let activeSessionIndex = -1;
+
+    function sessionsEqual(a, b) {
+      if (a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+      return true;
+    }
+
+    function menuSessions(useFilter) {
+      if (!useFilter) return allSessions;
+      const q = sessionInput.value.trim().toLowerCase();
+      if (!q) return allSessions;
+      return allSessions.filter((name) => name.toLowerCase().includes(q));
+    }
+
+    function renderSessionMenu(useFilter) {
+      const names = menuSessions(useFilter);
+      sessionMenu.replaceChildren();
+      if (names.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty";
+        empty.textContent = allSessions.length === 0 ? "no session with web access" : "no match";
+        sessionMenu.appendChild(empty);
+      } else {
+        for (const name of names) {
+          const item = document.createElement("div");
+          item.className = "item";
+          item.setAttribute("role", "option");
+          item.dataset.value = name;
+          item.textContent = name;
+          // Keep focus in the input so the click below still runs.
+          item.addEventListener("pointerdown", (e) => e.preventDefault());
+          item.addEventListener("click", () => chooseSession(name));
+          sessionMenu.appendChild(item);
+        }
+      }
+      if (activeSessionIndex >= names.length) activeSessionIndex = names.length - 1;
+      updateActiveSessionItem();
+      if (!sessionMenu.hidden) positionSessionMenu();
+    }
+
+    function updateActiveSessionItem() {
+      sessionMenu.querySelectorAll(".item").forEach((el, i) => {
+        el.classList.toggle("active", i === activeSessionIndex);
+      });
+    }
+
+    function positionSessionMenu() {
+      // The body is the menu's containing block (it is positioned so it can be
+      // anchored to the visual viewport), so convert the input's viewport rect
+      // into body coordinates.
+      const r = sessionInput.getBoundingClientRect();
+      const b = document.body.getBoundingClientRect();
+      sessionMenu.style.left = `${r.left - b.left}px`;
+      sessionMenu.style.top = `${r.bottom - b.top + 4}px`;
+      sessionMenu.style.width = `${r.width}px`;
+    }
+
+    function showSessionMenu() {
+      renderSessionMenu(false); // reopening shows all sessions
+      sessionMenu.hidden = false;
+      sessionInput.setAttribute("aria-expanded", "true");
+      positionSessionMenu();
+      refreshSessions();
+    }
+
+    function hideSessionMenu() {
+      sessionMenu.hidden = true;
+      sessionInput.setAttribute("aria-expanded", "false");
+      activeSessionIndex = -1;
+    }
+
+    function chooseSession(name) {
+      // Keep the token: a login token (`zeg web --create-token`) is valid for
+      // every session, so switching targets must not force it to be re-entered.
+      sessionInput.value = name;
+      hideSessionMenu();
+    }
+
+    function refreshSessions() {
+      if (sessionsFetching) return;
+      sessionsFetching = true;
+      fetch(`${basePath()}/sessions`, { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!data || !Array.isArray(data.sessions)) return;
+          const names = data.sessions.filter((n) => typeof n === "string");
+          if (sessionsEqual(allSessions, names)) return; // no DOM churn
+          allSessions = names;
+          if (!sessionMenu.hidden) renderSessionMenu(false);
+        })
+        .catch(() => { /* page may be hosted without the gateway */ })
+        .finally(() => { sessionsFetching = false; });
+    }
+
+    sessionInput.addEventListener("pointerdown", showSessionMenu);
+    sessionInput.addEventListener("focus", showSessionMenu);
+    sessionInput.addEventListener("input", () => {
+      if (!sessionMenu.hidden) {
+        activeSessionIndex = -1;
+        renderSessionMenu(true);
+      }
+    });
+    sessionInput.addEventListener("keydown", (e) => {
+      const open = !sessionMenu.hidden;
+      const items = () => sessionMenu.querySelectorAll(".item");
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (!open) { showSessionMenu(); return; }
+        const n = items().length;
+        if (n > 0) {
+          activeSessionIndex = (activeSessionIndex + 1) % n;
+          updateActiveSessionItem();
+        }
+      } else if (e.key === "ArrowUp") {
+        if (!open) return;
+        e.preventDefault();
+        const n = items().length;
+        if (n > 0) {
+          activeSessionIndex = (activeSessionIndex - 1 + n) % n;
+          updateActiveSessionItem();
+        }
+      } else if (e.key === "Enter") {
+        if (open && activeSessionIndex >= 0) {
+          const selected = items()[activeSessionIndex];
+          const name = selected && selected.dataset.value;
+          if (name) {
+            e.preventDefault();
+            chooseSession(name);
+            return;
+          }
+        }
+        hideSessionMenu();
+        connect();
+      } else if (e.key === "Escape") {
+        if (open) {
+          e.preventDefault();
+          hideSessionMenu();
+        }
+      }
+    });
+    sessionInput.addEventListener("blur", () => {
+      // Item clicks prevent blur; a real blur means focus left the combo.
+      setTimeout(hideSessionMenu, 100);
+    });
+    document.addEventListener("pointerdown", (e) => {
+      if (!$("session-combo").contains(e.target) && !sessionMenu.contains(e.target)) {
+        hideSessionMenu();
+      }
+    });
+    window.addEventListener("resize", () => {
+      if (!sessionMenu.hidden) positionSessionMenu();
+    });
+    window.addEventListener("scroll", () => {
+      if (!sessionMenu.hidden) positionSessionMenu();
+    }, true);
+
+    refreshSessions();
+
+    // Resolve the terminal font last: it may re-flow the cell grid and resize
+    // the terminal once the fonts have settled.
+    applyTerminalFont();
+  </script>
+</body>
+</html>
