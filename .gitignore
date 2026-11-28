@@ -1,0 +1,8 @@
+# Zig build output (the archives themselves are committed on purpose)
+zig-out/
+.zig-cache/
+/zig-cache/
+
+# Editor/OS noise
+.DS_Store
+*.swp
