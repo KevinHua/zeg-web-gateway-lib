@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define ZEG_WEB_GATEWAY_ABI_VERSION 1u
+#define ZEG_WEB_GATEWAY_ABI_VERSION 2u
 
 typedef struct ZegWebGatewayHost {
     uint32_t abi_version;
@@ -40,6 +40,13 @@ typedef struct ZegWebGatewayConfig {
     const char *public_url;
     const char *base_path;
     const char *exe_path;
+    /* v2: signed portal auth (`X-Zeg-Auth`). auth_keys is `kid:key` entries
+     * separated by newline/comma (base64url, no padding); NULL/empty = legacy.
+     * require_signed_auth != 0 makes the portal shortcut require the MAC. */
+    const char *auth_keys;
+    const char *trusted_proxy_cidrs;
+    uint8_t require_signed_auth;
+    uint8_t _pad2[7];
 } ZegWebGatewayConfig;
 
 typedef struct ZegWebGatewaySessionConfig {

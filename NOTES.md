@@ -1,5 +1,24 @@
 # Artifact notes
 
+## 2026-11-29 — ABI 2
+
+- **Library**: `libzeg_web_gateway.a`
+- **ABI version**: `2`
+- **Optimization**: `ReleaseSmall`
+- **CPU**: each target's default baseline
+- **libc**: required (`link_libc = true`)
+- **Artifact layout**: `vendor/<zig-version>/<target>/`
+- **Compiler versions in this set**:
+  - `0.17.0` — `aarch64-macos`, `x86_64-macos`, `x86_64-linux-gnu`,
+    `aarch64-linux-gnu`, `x86_64-linux-musl`, `aarch64-linux-musl`
+- **Changes**: signed portal auth (`X-Zeg-Auth`, HMAC-SHA256),
+  `auth_keys`/`require_signed_auth`/`trusted_proxy_cidrs` in
+  `ZegWebGatewayConfig`; non-loopback bind without signed auth stays usable
+  for session tokens but disables portal shortcuts; key files with comment
+  headers (including `;`) parse correctly.
+- **Compatibility**: hosts must link an ABI 2 archive; an old ABI 1 archive is
+  rejected by `zeg_web_gateway_abi_version()`.
+
 ## 2026-11-29 — ABI 1
 
 - **Library**: `libzeg_web_gateway.a`
