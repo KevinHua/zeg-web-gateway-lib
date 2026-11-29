@@ -2,21 +2,30 @@
 
 Prebuilt static libraries for the **zeg web gateway**.
 
-This package is consumed as a binary dependency: link the archive that matches
-your target, call the C ABI declared in `include/zeg_web_gateway.h`, and ship
-the terminal page if your installer exposes `share/zeg/web/`.
+This package is consumed as a binary dependency: choose the archive that
+matches both your compiler version and target, call the C ABI declared in
+`include/zeg_web_gateway.h`, and ship the terminal page if your installer
+exposes `share/zeg/web/`.
 
 ## Contents
 
 ```
-include/zeg_web_gateway.h                 public C ABI (ABI version 1)
-vendor/<target>/libzeg_web_gateway.a      static library, one per target
-vendor/<target>/SHA256SUMS                integrity check for that archive
-share/zeg/web/index.html                  terminal page for packagers
-NOTES.md                                  artifact/toolchain notes for this release
+include/zeg_web_gateway.h                        public C ABI (ABI version 1)
+vendor/<zig-version>/<target>/libzeg_web_gateway.a
+vendor/<zig-version>/<target>/SHA256SUMS         integrity check
+share/zeg/web/index.html                         terminal page for packagers
+NOTES.md                                         artifact/version notes
 ```
 
-Targets:
+Archives are grouped by the compiler version that built them. Pick the
+directory whose name is exactly your compiler's version:
+
+```sh
+zig version
+# 0.17.0  -> vendor/0.17.0/
+```
+
+Targets in each version directory:
 
 ```
 aarch64-macos          x86_64-macos
@@ -24,13 +33,15 @@ x86_64-linux-gnu       aarch64-linux-gnu
 x86_64-linux-musl      aarch64-linux-musl
 ```
 
+The header, page and notes are shared by every compiler version.
+
 ## Consuming
 
-1. Pick the archive matching the target of the host executable.
+1. Pick `vendor/<zig-version>/<target>/` matching the host executable.
 2. Verify it before linking:
 
    ```sh
-   cd vendor/x86_64-linux-gnu
+   cd vendor/0.17.0/x86_64-linux-gnu
    sha256sum -c SHA256SUMS
    ```
 
@@ -38,7 +49,9 @@ x86_64-linux-musl      aarch64-linux-musl
 
    ```zig
    host_mod.link_libc = true;
-   host_mod.addObjectFile(b.path("vendor/x86_64-linux-gnu/libzeg_web_gateway.a"));
+   host_mod.addObjectFile(
+       b.path("vendor/0.17.0/x86_64-linux-gnu/libzeg_web_gateway.a"),
+   );
    ```
 
 4. Check the ABI before using it:
@@ -56,14 +69,13 @@ state helpers write into caller-provided buffers.
 
 ## Compatibility
 
-The archive is built for:
+Each archive is built with the compiler version in its directory name, with:
 
-- Zig **0.17.0**;
 - **ReleaseSmall** optimization;
 - the target's default **CPU baseline** (no `-mcpu=native`);
 - **libc** linked (`link_libc = true`).
 
-The host must use the same target, libc mode and CPU baseline. A different Zig
+Use the archive from your compiler's version directory; a different compiler
 version, target ABI or CPU baseline is unsupported even when the C header still
 compiles. The ABI version is checked at runtime through
 `zeg_web_gateway_abi_version()`.
