@@ -1,5 +1,58 @@
 # Artifact notes
 
+## 2026-11-29 — ABI 3 (rev 2: connection cap + preflight)
+
+- **Source**: `zeg-web-gateway` (see `vendor/0.17.0/SOURCE_COMMIT`)
+- **ABI version**: still `3` (unreleased; fields appended, no bump)
+- **Changes since the first ABI 3 archive**:
+  - `ZegWebGatewayConfig.max_connections` (live WebSocket cap, 0 = unlimited)
+    and `ZegWebGatewayLoginReply.max_sessions` (portal plan);
+  - `GET <base>/preflight?session=…` JSON (`code`/`message`/`action`/`limit`/
+    `current`/`sessions`) for the page's failure modal;
+  - 20s WebSocket ping watchdog (dead tabs release their slot after ~60s);
+  - the embedded terminal page gained the preflight + modal and closes its
+    socket on `pagehide`;
+  - the cap itself is enforced by the portal (forwardAuth); the archive only
+    reports `current`/`limit`/`sessions` through `/preflight` (rev 3).
+
+## 2026-11-29 — ABI 3
+
+- **Library**: `libzeg_web_gateway.a`
+- **ABI version**: `3`
+- **Optimization**: `ReleaseSmall`
+- **CPU**: each target's default baseline
+- **libc**: required (`link_libc = true`)
+- **Artifact layout**: `vendor/<zig-version>/<target>/`
+- **Compiler versions in this set**:
+  - `0.17.0` — `aarch64-macos`, `x86_64-macos`, `x86_64-linux-gnu`,
+    `aarch64-linux-gnu`, `x86_64-linux-musl`, `aarch64-linux-musl`
+- **Source**: `zeg-web-gateway` `e5e566f`
+- **Changes**:
+  - `zeg web --login`'s security-sensitive half moved into the archive:
+    `frpc.toml` rendering/writing, the ZEGS1 encrypted-at-rest copy and its
+    32-byte key (created/loaded inside the library), `credential.json`
+    (same key, `cred:v1` AAD), `gateway-auth.key` rendering, the
+    `<data dir>/frp/*` default paths, and the `POST /api/frp/login`
+    request/response wire format.
+  - New ABI: `ZegWebGatewayTunnel` + `zeg_web_gateway_tunnel_write` /
+    `_tunnel_encrypted` / `_tunnel_secret_fd`, `_gateway_auth_write`,
+    `_credential_write` / `_credential_read` / `_credential_public_url`,
+    `_default_{key,tunnel,credential,gateway_auth}_path`, `_login_body`,
+    `_login_reply`. Only paths and rendered text cross the boundary; the raw
+    key never does.
+  - Hardening: placeholder/zero-diversity auth keys and conflicting kids are
+    rejected when parsing the key set; a group/world-readable key file is
+    refused; WebSocket upgrades reject cross-site `Origin`, opaque `null`
+    origins and DNS-rebinding `Host` values before authentication.
+- **Header licence**: `include/zeg_web_gateway.h` is MIT (`include/LICENSE`),
+  so third parties can implement the ABI; the library itself is licensed
+  separately.
+- **Compatibility**: hosts must link an ABI 3 archive. `zeg` (branch
+  `web-static-lib`) checks `zeg_web_gateway_abi_version()` and fails closed on
+  a mismatch, so an ABI 2 archive produces a clear error instead of a silent
+  behavioural difference.
+- **Checksums**: `vendor/0.17.0/<target>/SHA256SUMS` (per target, first line).
+
 ## 2026-11-29 — ABI 2
 
 - **Library**: `libzeg_web_gateway.a`
