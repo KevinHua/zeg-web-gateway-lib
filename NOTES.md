@@ -14,7 +14,10 @@
 - **Contents**: multi-session WebSocket gateway, per-session HTTP/WebSocket
   listener, token/state helpers, and the embedded terminal page
 - **Shared files**: `include/zeg_web_gateway.h` and
-  `share/zeg/web/index.html` (88915 bytes) are used by every compiler version
+  `share/zeg/web/index.html` (38578 bytes, minified) are used by every
+  compiler version
+- **Script handling**: the page's inline module script is minified (comments
+  and whitespace removed, local identifiers shortened) before compression
 - **Integrity**: every `vendor/<zig-version>/<target>/` has a `SHA256SUMS` file
   covering its archive; verify it before linking
 - **Compatibility**: use the archive from your compiler's version directory

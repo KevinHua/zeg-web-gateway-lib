@@ -13,7 +13,7 @@ exposes `share/zeg/web/`.
 include/zeg_web_gateway.h                        public C ABI (ABI version 1)
 vendor/<zig-version>/<target>/libzeg_web_gateway.a
 vendor/<zig-version>/<target>/SHA256SUMS         integrity check
-share/zeg/web/index.html                         terminal page for packagers
+share/zeg/web/index.html                         minified terminal page for packagers
 NOTES.md                                         artifact/version notes
 ```
 
