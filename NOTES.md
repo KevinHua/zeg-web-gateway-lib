@@ -15,7 +15,8 @@
   `auth_keys`/`require_signed_auth`/`trusted_proxy_cidrs` in
   `ZegWebGatewayConfig`; non-loopback bind without signed auth stays usable
   for session tokens but disables portal shortcuts; key files with comment
-  headers (including `;`) parse correctly.
+  headers (including `;`) parse correctly. The embedded terminal page now
+  shows `********` as the token-field placeholder.
 - **Compatibility**: hosts must link an ABI 2 archive; an old ABI 1 archive is
   rejected by `zeg_web_gateway_abi_version()`.
 
