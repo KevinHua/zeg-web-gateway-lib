@@ -17,7 +17,8 @@
   archives (88915 bytes).
 - **Source marker**: `SOURCE_COMMIT` contains the gateway commit above;
   `zeg-web-gateway/Makefile: artifacts` is a no-op while it matches HEAD, and
-  `zeg/build.zig` + the root `make web-gateway-check` reject stale artifacts.
+  `zeg/build.zig` still hard-fails a missing/mismatched archive; the root
+  `make web-gateway-check` only warns about stale metadata before deploy.
 
 Rebuild with:
 
