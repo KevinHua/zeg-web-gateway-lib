@@ -15,11 +15,15 @@
   `aarch64-linux-gnu`, `x86_64-linux-musl`, `aarch64-linux-musl`
 - **Page**: `share/zeg/web/index.html` is the exact file embedded in the
   archives (88915 bytes).
+- **Source marker**: `SOURCE_COMMIT` contains the gateway commit above;
+  `zeg-web-gateway/Makefile: artifacts` is a no-op while it matches HEAD, and
+  `zeg/build.zig` + the root `make web-gateway-check` reject stale artifacts.
 
 Rebuild with:
 
 ```sh
-make -C ../zeg-web-gateway artifacts
+make -C ../zeg-web-gateway artifacts           # only if SOURCE_COMMIT changed
+make -C ../zeg-web-gateway artifacts FORCE=1   # after a Zig/toolchain upgrade
 ```
 
 `zeg/build.zig` verifies `vendor/<target>/SHA256SUMS` against the archive and
