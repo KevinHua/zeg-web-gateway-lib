@@ -75,9 +75,12 @@ Each archive is built with the compiler version in its directory name, with:
 - the target's default **CPU baseline** (no `-mcpu=native`);
 - **libc** linked (`link_libc = true`).
 
-Use the archive from your compiler's version directory; a different compiler
-version, target ABI or CPU baseline is unsupported even when the C header still
-compiles. The ABI version is checked at runtime through
+Use the archive from your compiler's version directory. If that exact directory
+is absent, the host may fall back to the highest older patch in the same
+major.minor series (for example Zig 0.18.1 -> `vendor/0.18.0/`) and prints a
+warning; it never crosses a minor version. An exact match is recommended, and
+a different major.minor, target ABI or CPU baseline is unsupported even when
+the C header still compiles. The ABI version is checked at runtime through
 `zeg_web_gateway_abi_version()`.
 
 The terminal page is embedded in the archive; `share/zeg/web/index.html` is the
