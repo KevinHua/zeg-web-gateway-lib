@@ -1,5 +1,26 @@
 # Artifact notes
 
+## 2026-12-03 — security refresh (read-only bypass, credential paths)
+
+- **Source**: `zeg-web-gateway` `0c47637` (see `vendor/0.17.0/SOURCE_COMMIT`)
+- **ABI version**: still `3` (no layout or wire change)
+- **Why rebuilt**: the gateway code changed; `zeg` links the archive, so every
+  safety fix has to ship inside it.
+- **Changes**:
+  - a read-only login token can no longer send input: client frames are
+    classified by their **parsed** JSON tag (`{"ke\u0079":…}` slipped past the
+    old substring check), unknown/malformed frames are dropped;
+  - the token store no longer falls back to `/tmp` when `HOME` is unset, and
+    token/state files are opened `O_NOFOLLOW`;
+  - session names are validated inside the library (token/state/socket paths)
+    with the same alphabet `zeg` accepts;
+  - random + `exclusive` staging files for `config.key`/`frpc.toml`; keys and
+    AEAD nonces never come from a non-CSPRNG;
+  - WebSocket frames larger than the 256 KB buffer are refused instead of
+    truncated, frames are written with a full-write loop, the HTTP handshake
+    is read to `\r\n\r\n`, upstream sockets are `FD_CLOEXEC`, and
+    `struct_size` is validated on the C ABI structs.
+
 ## 2026-11-29 — ABI 3 (rev 2: connection cap + preflight)
 
 - **Source**: `zeg-web-gateway` (see `vendor/0.17.0/SOURCE_COMMIT`)
