@@ -1,5 +1,22 @@
 # Artifact notes
 
+## 2026-12-17 — F1 HTTP file transfer endpoints
+
+- **Source**: `zeg-web-gateway` `07c1003` (see `vendor/0.17.0/SOURCE_COMMIT`)
+- **ABI version**: still `3` (no layout or wire change)
+- **Compiler**: Zig 0.17.0 (all six targets rebuilt)
+- **Changes**:
+  - `<base>files/<session>/` list and `<base>files/<session>/<name>`
+    `GET`/`HEAD`/`PUT`/`DELETE` endpoints, using the existing base-path and
+    token/portal auth (read-only tokens cannot upload/delete);
+  - request body reading for uploads: `Content-Length`, chunked decoding,
+    `Expect: 100-continue`, idle timeout, atomic temp-file + rename,
+    `?gzip=1` decompression, per-file/session quotas and upload concurrency cap;
+  - downloads support `HEAD`, byte ranges (206/416), `ETag`/`If-None-Match`,
+    `Last-Modified`/`If-Modified-Since`, and per-type dynamic gzip;
+  - embedded assets gained `HEAD`/`Range`/`ETag` support; terminal page gained
+    `HEAD`; file storage defaults to `<data dir>/incoming/<session>/`.
+
 ## 2026-12-03 — security refresh (read-only bypass, credential paths)
 
 - **Source**: `zeg-web-gateway` `0c47637` (see `vendor/0.17.0/SOURCE_COMMIT`)
