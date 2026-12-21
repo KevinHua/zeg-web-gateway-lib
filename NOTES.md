@@ -1,5 +1,24 @@
 # Artifact notes
 
+## 2026-12-21 — terminal upload/download UI, file-tree downloads
+
+- **Source**: `zeg-web-gateway` `af24db9` (see `vendor/0.17.0/SOURCE_COMMIT`)
+- **ABI version**: still `3` (no layout or wire change)
+- **Compiler**: Zig 0.17.0 (all six targets rebuilt)
+- **Changes**:
+  - web terminal header **Upload** button (hidden until connected; checks the
+    `/preflight` per-file limit, PUTs to `<base>files/<session>/<name>`, shows
+    the server-local stored path and download address);
+  - upload response now includes `path` (resolved real absolute path) and
+    `/preflight` exposes `files_max_file_bytes` / `files_max_session_bytes`;
+  - new `GET`/`HEAD <base>files/<session>/?path=<absolute>` for server-local
+    regular files selected by the file tree (`d`), with
+    `Content-Disposition: attachment`; writable credentials only (read-only
+    tokens get 403);
+  - page handles the new `download_file` server message and triggers a browser
+    download (Bearer fetch for local tokens, signed-cookie link for portal);
+  - fixed `minify-index.mjs` replacing `$&`/`$'` patterns in minified JS.
+
 ## 2026-12-17 — F1 HTTP file transfer endpoints
 
 - **Source**: `zeg-web-gateway` `07c1003` (see `vendor/0.17.0/SOURCE_COMMIT`)
