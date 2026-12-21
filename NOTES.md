@@ -1,5 +1,18 @@
 # Artifact notes
 
+## 2026-12-21 — fix 401 behind portal ForwardAuth (X-Zeg-Token)
+
+- **Source**: `zeg-web-gateway` `98c2242` (see `vendor/0.17.0/SOURCE_COMMIT`)
+- **ABI version**: still `3` (no layout or wire change)
+- **Compiler**: Zig 0.17.0 (all six targets rebuilt)
+- **Changes**:
+  - browser upload/fetch and the remote-attach file downloader now send the
+    session token in `X-Zeg-Token: <token>` instead of `Authorization: Bearer`;
+  - the gateway also accepts `X-Zeg-Token` for normal auth (query/Bearer/cookie
+    unchanged); behind portal ForwardAuth, `Authorization` is the portal's own
+    bearer and a zeg session token there was rejected with 401;
+  - embedded terminal page and all six archives rebuilt.
+
 ## 2026-12-21 — terminal upload/download UI, file-tree downloads
 
 - **Source**: `zeg-web-gateway` `af24db9` (see `vendor/0.17.0/SOURCE_COMMIT`)
