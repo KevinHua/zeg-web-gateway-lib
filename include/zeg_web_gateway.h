@@ -24,7 +24,7 @@
 extern "C" {
 #endif
 
-#define ZEG_WEB_GATEWAY_ABI_VERSION 3u
+#define ZEG_WEB_GATEWAY_ABI_VERSION 4u
 
 typedef struct ZegWebGatewayHost {
     uint32_t abi_version;

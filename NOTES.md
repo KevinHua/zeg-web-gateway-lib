@@ -1,5 +1,24 @@
 # Artifact notes
 
+## 2026-12-22 — binary render frames over the route fd (ABI 4)
+
+- **Source**: `zeg-web-gateway` `0470467` (see `vendor/0.17.0/SOURCE_COMMIT`)
+- **ABI version**: `4` (bumped so a host that sends binary render frames fails
+  closed against an older, JSON-only archive)
+- **Compiler**: Zig 0.17.0 (all six targets rebuilt)
+- **Changes**:
+  - the session server now ships render frames as binary
+    (`[0x01][u16 cols][u16 rows][raw VTE bytes]`) instead of JSON-escaping the
+    content on every frame; the gateway detects the binary frame on the route
+    fd and forwards it as a WebSocket **binary** frame (opcode 0x02) instead of
+    a text frame;
+  - the embedded terminal page sets `binaryType="arraybuffer"` and writes the
+    decoded content straight to xterm.js (same stale-size/repaint guards as the
+    JSON path);
+  - JSON messages still ride text frames, so the gateway stays backward
+    compatible with a JSON-only host; the tag byte (0x01) cannot collide with a
+    JSON message (those always start with `{`).
+
 ## 2026-12-22 — uploads stored in user Downloads/zeg
 
 - **Source**: `zeg-web-gateway` `5c7ec91` (see `vendor/0.17.0/SOURCE_COMMIT`)
