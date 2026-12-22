@@ -1,5 +1,19 @@
 # Artifact notes
 
+## 2026-12-22 — unauthenticated file links redirect to portal login
+
+- **Source**: `zeg-web-gateway` `5f8c478` (see `vendor/0.17.0/SOURCE_COMMIT`)
+- **ABI version**: still `3` (no layout or wire change)
+- **Compiler**: Zig 0.17.0 (all six targets rebuilt)
+- **Changes**:
+  - a browser (`Accept: text/html`) opening a file download/list URL without
+    the portal session now gets a "Sign in to download" HTML page that
+    redirects to `<portal origin>/login` after three seconds (`Refresh`
+    header, meta refresh and JS fallback);
+  - non-browser/API requests keep the JSON 401/403 error;
+  - login URL origin comes from `web_public_url` (or forwarded host on a
+    `/user/<uid>` base path); local loopback gateways keep the JSON error.
+
 ## 2026-12-21 — fix 401 behind portal ForwardAuth (X-Zeg-Token)
 
 - **Source**: `zeg-web-gateway` `98c2242` (see `vendor/0.17.0/SOURCE_COMMIT`)
