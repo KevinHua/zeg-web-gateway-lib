@@ -1,5 +1,17 @@
 # Artifact notes
 
+## 2026-12-22 — uploads stored in user Downloads/zeg
+
+- **Source**: `zeg-web-gateway` `5c7ec91` (see `vendor/0.17.0/SOURCE_COMMIT`)
+- **ABI version**: still `3` (no layout or wire change)
+- **Compiler**: Zig 0.17.0 (all six targets rebuilt)
+- **Changes**:
+  - default web upload storage root moved from `<data dir>/incoming` to
+    `<user Downloads>/zeg` (`<Downloads>/zeg/<session>/<name>`);
+  - resolves Linux `XDG_DOWNLOAD_DIR` from `user-dirs.dirs` (supporting
+    `$HOME` / `${HOME}` / `~` expansion and localized paths), falling back to
+    `~/Downloads`; macOS uses `~/Downloads` and Windows `%USERPROFILE%\Downloads`.
+
 ## 2026-12-22 — unauthenticated file links redirect to portal login
 
 - **Source**: `zeg-web-gateway` `5f8c478` (see `vendor/0.17.0/SOURCE_COMMIT`)
